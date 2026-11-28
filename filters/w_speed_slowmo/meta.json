@@ -1,0 +1,371 @@
+{
+  "about": {
+    "author_name": "Custom (for xurei/shadertastic)",
+    "author_url": "https://github.com/xurei/shadertastic",
+    "description": "CapCut-style 'W Speed' meme filter for a single OBS source (e.g. webcam): real buffered live slow-motion, smooth transition back to normal, opening vertical blur & expanding Apple mending heart echo, desaturated warm sepia grade, flickering, and editable neon typing text (bundled default or any live OBS Text source)."
+  },
+  "revision": 2,
+  "metafileVersion": 1,
+  "label": "[CapCut] W Speed Slow-Mo",
+  "steps": 7,
+  "parameters": [
+    {
+      "name": "effect_time",
+      "label": "Effect Time",
+      "type": "time",
+      "reset_on_show": true,
+      "speed": {
+        "show_ui": false,
+        "default": 1.0
+      }
+    },
+    {
+      "name": "prev_buf0",
+      "type": "prev_frame",
+      "step": 0
+    },
+    {
+      "name": "prev_buf1",
+      "type": "prev_frame",
+      "step": 1
+    },
+    {
+      "name": "prev_buf2",
+      "type": "prev_frame",
+      "step": 2
+    },
+    {
+      "name": "prev_buf3",
+      "type": "prev_frame",
+      "step": 3
+    },
+    {
+      "name": "prev_buf4",
+      "type": "prev_frame",
+      "step": 4
+    },
+    {
+      "name": "prev_buf5",
+      "type": "prev_frame",
+      "step": 5
+    },
+    {
+      "name": "heart_tex",
+      "label": "Mending Heart Image",
+      "type": "image",
+      "default": "mending_heart.png",
+      "allow_custom": true
+    },
+    {
+      "name": "text_tex",
+      "label": "Fallback Text Image",
+      "type": "image",
+      "default": "w_speed_text.png",
+      "allow_custom": true
+    },
+    {
+      "name": "custom_text_source",
+      "label": "Editable Text Source (Optional OBS Text)",
+      "type": "source",
+      "description": "Pick any OBS Text (GDI+ / FreeType 2) source to make the text live-editable! Leave empty to use the bundled '*W SPEED*' graphic."
+    },
+    {
+      "name": "slowmo_group",
+      "label": "Slow-Motion & Smooth Outro",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "slowmo_speed",
+          "label": "Slow-Mo Speed",
+          "type": "float",
+          "slider": true,
+          "min": 0.05,
+          "max": 1.0,
+          "default": 0.30,
+          "step": 0.01,
+          "description": "Playback speed of the live webcam buffer (0.30 = 3.3x slow motion; 1.0 = live speed)."
+        },
+        {
+          "name": "capture_fps",
+          "label": "Buffer Capture FPS",
+          "type": "float",
+          "slider": true,
+          "min": 8.0,
+          "max": 30.0,
+          "default": 15.0,
+          "step": 1.0,
+          "description": "Higher FPS gives smoother motion for shorter duration; 15 FPS gives ~5.1s of 0.30x slow-mo."
+        },
+        {
+          "name": "slowmo_blend",
+          "label": "Frame Blending Smoothness",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.85,
+          "step": 0.05,
+          "description": "1.0 = silky CapCut frame-blended slow-mo; 0.0 = crisp stepped slow-mo."
+        },
+        {
+          "name": "effect_duration",
+          "label": "Active Duration (sec, 0=manual)",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 15.0,
+          "default": 3.4,
+          "step": 0.1,
+          "description": "How long the full slow-mo effect stays active before smoothly transitioning back to normal (0 = stay on until manually toggled off)."
+        },
+        {
+          "name": "outro_duration",
+          "label": "Smooth Return Duration (sec)",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 3.0,
+          "default": 0.80,
+          "step": 0.05,
+          "description": "Smooth crossfade duration returning slow-mo, zoom, sepia grade, heart, and text back to live webcam."
+        }
+      ]
+    },
+    {
+      "name": "grade_group",
+      "label": "CapCut Grade & Flickering",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "intro_blur",
+          "label": "Opening Motion Blur Punch",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.85,
+          "step": 0.05,
+          "description": "Brief vertical directional motion blur on toggle-in."
+        },
+        {
+          "name": "zoom_amount",
+          "label": "Slow-Mo Zoom-In",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 0.35,
+          "default": 0.10,
+          "step": 0.01
+        },
+        {
+          "name": "desaturation",
+          "label": "Desaturation",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.76,
+          "step": 0.01
+        },
+        {
+          "name": "sepia_tint",
+          "label": "Warm Sepia Tone",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.52,
+          "step": 0.01
+        },
+        {
+          "name": "contrast",
+          "label": "Contrast Boost",
+          "type": "float",
+          "slider": true,
+          "min": 0.8,
+          "max": 1.8,
+          "default": 1.16,
+          "step": 0.02
+        },
+        {
+          "name": "vignette_strength",
+          "label": "Edge Vignette",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.24,
+          "step": 0.01
+        },
+        {
+          "name": "flicker_intensity",
+          "label": "Flickering Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.35,
+          "step": 0.01,
+          "description": "CapCut-style exposure flicker, micro-strobe dips, and subtle film grain."
+        },
+        {
+          "name": "flicker_speed",
+          "label": "Flicker Speed (Hz)",
+          "type": "float",
+          "slider": true,
+          "min": 2.0,
+          "max": 30.0,
+          "default": 14.0,
+          "step": 0.5
+        }
+      ]
+    },
+    {
+      "name": "heart_group",
+      "label": "Mending Heart Emoji",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "show_heart",
+          "label": "Show Mending Heart",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "heart_size",
+          "label": "Heart Size",
+          "type": "float",
+          "slider": true,
+          "min": 0.05,
+          "max": 0.80,
+          "default": 0.32,
+          "step": 0.01
+        },
+        {
+          "name": "heart_y",
+          "label": "Heart Vertical Position",
+          "type": "float",
+          "slider": true,
+          "min": 0.05,
+          "max": 0.95,
+          "default": 0.37,
+          "step": 0.01
+        },
+        {
+          "name": "heart_echo_pulse",
+          "label": "Opening Echo Heart Pulse",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 1.0,
+          "step": 0.05,
+          "description": "Expanding translucent ghost heart bloom on toggle-in."
+        },
+        {
+          "name": "heart_breathe",
+          "label": "Gentle Heartbeat Pulse",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 0.25,
+          "default": 0.04,
+          "step": 0.01
+        }
+      ]
+    },
+    {
+      "name": "text_group",
+      "label": "Typing Text & Neon Glow",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "show_text",
+          "label": "Show Text Overlay",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "text_color",
+          "label": "Neon Text Color",
+          "type": "color",
+          "default": "#FF22FF3C"
+        },
+        {
+          "name": "tint_custom_text",
+          "label": "Apply Neon Color to Editable Text Source",
+          "type": "bool",
+          "default": true,
+          "description": "When using an OBS Text source, tint it with Neon Text Color (disable to keep the OBS Text source's own colors)."
+        },
+        {
+          "name": "text_glow",
+          "label": "Neon Glow Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.5,
+          "default": 1.15,
+          "step": 0.05
+        },
+        {
+          "name": "text_size",
+          "label": "Text Size",
+          "type": "float",
+          "slider": true,
+          "min": 0.15,
+          "max": 1.20,
+          "default": 0.62,
+          "step": 0.01
+        },
+        {
+          "name": "text_y",
+          "label": "Text Vertical Position",
+          "type": "float",
+          "slider": true,
+          "min": 0.05,
+          "max": 0.95,
+          "default": 0.69,
+          "step": 0.01
+        },
+        {
+          "name": "typing_delay",
+          "label": "Typing Start Delay (sec)",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 0.16,
+          "step": 0.02
+        },
+        {
+          "name": "typing_speed",
+          "label": "Typing Speed (chars/sec, 0=instant)",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 30.0,
+          "default": 9.5,
+          "step": 0.5
+        },
+        {
+          "name": "custom_text_chars",
+          "label": "Editable Text Character Count",
+          "type": "float",
+          "slider": true,
+          "min": 1.0,
+          "max": 32.0,
+          "default": 9.0,
+          "step": 1.0,
+          "description": "Number of character typing steps when using an Editable OBS Text Source (e.g. 9 for '*W SPEED*')."
+        },
+        {
+          "name": "show_cursor",
+          "label": "Show Typing Caret Cursor",
+          "type": "bool",
+          "default": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,282 @@
+{
+  "about": {
+    "author_name": "Custom (inspired by xurei/shadertastic)",
+    "author_url": "https://github.com/xurei/shadertastic",
+    "description": "Audio-gain-driven face-tracking laser eyes with glowing yellow-white cores, head-pose-tracked 3D perspective beams, crackling electric arcs, anamorphic lens flare, radial starburst rays, dramatic exposure darkening, and camera shake."
+  },
+  "revision": 1,
+  "metafileVersion": 1,
+  "label": "[Face Tracking] Overdrive Laser Eyes",
+  "steps": 4,
+  "parameters": [
+    {
+      "type": "facetracking",
+      "name": "fd",
+      "use_preraster": true,
+      "reset_on_face_lost": {
+        "prompt": true,
+        "default": true
+      }
+    },
+    {
+      "name": "audio_level",
+      "label": "Audio Source",
+      "type": "audiolevel",
+      "description": "Audio source (e.g. microphone) whose volume drives the output gain of the laser eyes."
+    },
+    {
+      "name": "audio_group",
+      "label": "Audio Gain & Trigger",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "audio_threshold_low",
+          "label": "Audio Threshold (low dB)",
+          "type": "float",
+          "slider": true,
+          "min": -100.0,
+          "max": -0.1,
+          "default": -45.0,
+          "step": 0.5,
+          "description": "Volume (dB) where eye glow begins."
+        },
+        {
+          "name": "audio_threshold_high",
+          "label": "Audio Threshold (high dB)",
+          "type": "float",
+          "slider": true,
+          "min": -100.0,
+          "max": 0.0,
+          "default": -6.0,
+          "step": 0.5,
+          "description": "Volume (dB) that reaches full overdrive intensity."
+        },
+        {
+          "name": "output_gain",
+          "label": "Output Gain",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.5,
+          "default": 1.0,
+          "step": 0.01,
+          "description": "Overall gain multiplier applied after mapping audio volume."
+        },
+        {
+          "name": "gain_curve",
+          "label": "Gain Response Curve",
+          "type": "float",
+          "slider": true,
+          "min": 0.5,
+          "max": 3.0,
+          "default": 1.35,
+          "step": 0.05,
+          "description": "Higher values keep normal speech subtle while making yells explode."
+        },
+        {
+          "name": "beam_threshold",
+          "label": "Beam Ignition Threshold",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 0.95,
+          "default": 0.25,
+          "step": 0.01,
+          "description": "Normalized gain where full laser beams, arcs, darkening, and shake kick in."
+        },
+        {
+          "name": "audio_impact",
+          "label": "Audio Level Impact",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 1.0,
+          "step": 0.01,
+          "description": "1.0 = fully controlled by audio; lower values leave a permanent base glow."
+        },
+        {
+          "name": "no_effect_if_no_sound",
+          "label": "Clean Webcam When Quiet",
+          "type": "bool",
+          "default": true,
+          "description": "Disable the effect completely when audio is below the low threshold (and Manual Preview is 0)."
+        },
+        {
+          "name": "manual_gain",
+          "label": "Manual Gain Preview",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.0,
+          "step": 0.01,
+          "description": "Temporarily force a gain level to preview and tune settings without talking."
+        }
+      ]
+    },
+    {
+      "name": "appearance_group",
+      "label": "Color & Eye Glow",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "laser_color",
+          "label": "Laser Color",
+          "type": "color",
+          "default": "#FFFFD926",
+          "description": "Outer glow and beam color (high-energy cores automatically burn incandescent white)."
+        },
+        {
+          "name": "eye_intensity",
+          "label": "Eye Core Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "halo_intensity",
+          "label": "Bloom & Flare Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "flare_width",
+          "label": "Anamorphic Flare Width",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "step": 0.01
+        },
+        {
+          "name": "starburst_intensity",
+          "label": "Starburst Rays Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 0.65,
+          "step": 0.05
+        }
+      ]
+    },
+    {
+      "name": "beams_group",
+      "label": "Laser Beams & Electric Arcs",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "beam_intensity",
+          "label": "Beam Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.15,
+          "step": 0.05
+        },
+        {
+          "name": "beam_width",
+          "label": "Beam Width",
+          "type": "float",
+          "slider": true,
+          "min": 0.2,
+          "max": 2.5,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "beam_spread",
+          "label": "Perspective Spread",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 0.58,
+          "step": 0.02,
+          "description": "Outward divergence between left and right eye beams."
+        },
+        {
+          "name": "beam_down_angle",
+          "label": "Beam Vertical Pitch",
+          "type": "float",
+          "slider": true,
+          "min": -0.5,
+          "max": 1.5,
+          "default": 0.85,
+          "step": 0.02,
+          "description": "Downward perspective angle of the beams when looking straight ahead."
+        },
+        {
+          "name": "head_pose_tracking",
+          "label": "Head Pose Steering",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 1.0,
+          "step": 0.05,
+          "description": "How strongly the laser beams steer as you turn or tilt your head."
+        },
+        {
+          "name": "arc_intensity",
+          "label": "Electric Arcs Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.5,
+          "default": 1.0,
+          "step": 0.05,
+          "description": "Crackling plasma/lightning arcs wrapping around the laser beams."
+        }
+      ]
+    },
+    {
+      "name": "atmosphere_group",
+      "label": "Camera Shake & Atmosphere",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "scene_darken",
+          "label": "Background Darkening",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 0.85,
+          "default": 0.62,
+          "step": 0.01,
+          "description": "Dramatically dims and warms the webcam backdrop at high gain so the beams pop."
+        },
+        {
+          "name": "shake_strength",
+          "label": "Camera Shake",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 0.75,
+          "step": 0.05
+        },
+        {
+          "name": "zoom_strength",
+          "label": "Peak Zoom Punch",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.25,
+          "step": 0.01
+        }
+      ]
+    }
+  ]
+}

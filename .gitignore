@@ -1,0 +1,21 @@
+# Build & release outputs (rebuilt via twitch-redeem-fx/build.ps1)
+twitch-redeem-fx/build/
+twitch-redeem-fx/dist/
+RedeemFX-Setup.exe
+TwitchRedeemFX-Setup.exe
+
+# Compiler / IDE artifacts
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.suo
+*.user
+.vs/
+
+# User secrets / runtime configs
+config.json
+.env
+*.local.json

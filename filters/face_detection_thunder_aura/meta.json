@@ -1,0 +1,173 @@
+{
+  "about": {
+    "author_name": "RedeemFX",
+    "author_url": "https://github.com/xurei/shadertastic",
+    "description": "Over-the-top Agartha / Storm God edit: high-contrast crushed dark thunderstorm sky with violent forked lightning behind you, blazing laser eyes in front, and chaotic random face-locked zoom slams, Dutch tilts, radial blur, and RGB split."
+  },
+  "revision": 4,
+  "metafileVersion": 1,
+  "label": "[Face Tracking] HASAN",
+  "steps": 3,
+  "parameters": [
+    {
+      "type": "facetracking",
+      "name": "fd",
+      "use_preraster": false,
+      "reset_on_face_lost": {
+        "prompt": true,
+        "default": false
+      }
+    },
+    {
+      "name": "effect_time",
+      "label": "Effect Time",
+      "type": "time",
+      "reset_on_show": true,
+      "speed": {
+        "show_ui": false,
+        "default": 1.0
+      }
+    },
+    {
+      "name": "storm_group",
+      "label": "Thunderstorm & Contrast",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "aura_color",
+          "label": "Storm & Laser Color",
+          "type": "color",
+          "default": "#FF20A8FF"
+        },
+        {
+          "name": "bg_replace",
+          "label": "Background Replace",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.94,
+          "step": 0.02
+        },
+        {
+          "name": "contrast_boost",
+          "label": "Contrast Boost",
+          "type": "float",
+          "slider": true,
+          "min": 0.5,
+          "max": 2.5,
+          "default": 1.65,
+          "step": 0.05
+        },
+        {
+          "name": "bolt_intensity",
+          "label": "Lightning Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 3.0,
+          "default": 1.95,
+          "step": 0.05
+        },
+        {
+          "name": "bolt_speed",
+          "label": "Storm Speed",
+          "type": "float",
+          "slider": true,
+          "min": 0.4,
+          "max": 2.5,
+          "default": 1.25,
+          "step": 0.05
+        },
+        {
+          "name": "rain_intensity",
+          "label": "Storm Rain",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 0.45,
+          "step": 0.05
+        },
+        {
+          "name": "shoulder_width",
+          "label": "Person Mask Width",
+          "type": "float",
+          "slider": true,
+          "min": 0.7,
+          "max": 1.8,
+          "default": 1.12,
+          "step": 0.05
+        }
+      ]
+    },
+    {
+      "name": "eyes_group",
+      "label": "Laser Eyes & Over-the-Top Camera",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "eye_laser_intensity",
+          "label": "Eye Lasers Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.5,
+          "default": 1.55,
+          "step": 0.05
+        },
+        {
+          "name": "beam_spread",
+          "label": "Laser Spread",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 0.8,
+          "default": 0.22,
+          "step": 0.02
+        },
+        {
+          "name": "beam_down_angle",
+          "label": "Laser Downward Angle",
+          "type": "float",
+          "slider": true,
+          "min": -0.4,
+          "max": 1.4,
+          "default": 0.40,
+          "step": 0.02
+        },
+        {
+          "name": "zoom_chaos",
+          "label": "Random Zoom Transitions",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.35,
+          "step": 0.05,
+          "description": "Intensity of chaotic random zoom slams, Dutch tilts, radial zoom blur, and RGB split."
+        },
+        {
+          "name": "flash_intensity",
+          "label": "Lightning Flash",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 0.85,
+          "step": 0.05
+        },
+        {
+          "name": "shake_strength",
+          "label": "Camera Shake",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 0.85,
+          "step": 0.05
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,212 @@
+{
+  "about": {
+    "author_name": "RedeemFX (inspired by LuigiLoeck/Phonk-Edit-Mod)",
+    "author_url": "https://github.com/LuigiLoeck/Phonk-Edit-Mod",
+    "description": "Viral Phonk Edit freeze-frame meme effect: instant frame freeze, dramatic B&W grayscale contrast, beat-synced zoom & radial blur pulses, escalating camera shake, 9:16 mobile black bars, 10 color skull overlays, and top meme text."
+  },
+  "revision": 1,
+  "metafileVersion": 1,
+  "label": "[Phonk] Phonk Edit",
+  "steps": 2,
+  "parameters": [
+    {
+      "name": "effect_time",
+      "label": "Effect Time",
+      "type": "time",
+      "reset_on_show": true,
+      "speed": {
+        "show_ui": false,
+        "default": 1.0
+      }
+    },
+    {
+      "name": "prev_frame",
+      "type": "prev_frame",
+      "step": 0
+    },
+    {
+      "name": "skulls_tex",
+      "label": "Skull Atlas (10 Skulls)",
+      "type": "image",
+      "default": "skulls_atlas.png",
+      "allow_custom": true,
+      "description": "Bundled 5x2 atlas containing all 10 Phonk Edit Mod skull overlays."
+    },
+    {
+      "name": "custom_text_source",
+      "label": "Top Text Source (OBS Text GDI+)",
+      "type": "source",
+      "description": "Select a hidden OBS Text (GDI+) source to display editable meme text at the top."
+    },
+    {
+      "name": "timing_group",
+      "label": "Freeze & Beat Sync",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "freeze_frame",
+          "label": "Freeze Frame on Trigger",
+          "type": "bool",
+          "default": true,
+          "description": "Captures and freezes the exact frame when the effect activates."
+        },
+        {
+          "name": "effect_duration",
+          "label": "Effect Duration (s)",
+          "type": "float",
+          "slider": true,
+          "min": 1.0,
+          "max": 10.0,
+          "default": 3.0,
+          "step": 0.1,
+          "description": "Used for the final 15% climax shake escalation."
+        },
+        {
+          "name": "beat_bpm",
+          "label": "Beat BPM",
+          "type": "float",
+          "slider": true,
+          "min": 70.0,
+          "max": 260.0,
+          "default": 140.0,
+          "step": 1.0,
+          "description": "Base phonk tempo driving zoom, radial blur, and shake pulses."
+        }
+      ]
+    },
+    {
+      "name": "visual_group",
+      "label": "Visual Effects",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "grayscale_intensity",
+          "label": "Grayscale Intensity",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "contrast_punch",
+          "label": "Phonk Contrast Punch",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.0,
+          "default": 0.45,
+          "step": 0.05
+        },
+        {
+          "name": "zoom_strength",
+          "label": "Beat Zoom Strength",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "blur_strength",
+          "label": "Radial Blur Strength",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "shake_strength",
+          "label": "Camera Shake Strength",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "mobile_bars",
+          "label": "9:16 Mobile Black Bars",
+          "type": "bool",
+          "default": true,
+          "description": "Adds vertical YouTube Shorts / TikTok black pillarbox bars."
+        }
+      ]
+    },
+    {
+      "name": "overlay_group",
+      "label": "Skull & Text Overlays",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "show_skull",
+          "label": "Show Skull Overlay",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "skull_index",
+          "label": "Skull Variant (0 = Auto)",
+          "type": "int",
+          "slider": true,
+          "min": 0,
+          "max": 10,
+          "default": 0,
+          "step": 1,
+          "description": "0 cycles automatically per trigger; 1-10 picks a specific skull."
+        },
+        {
+          "name": "skull_size",
+          "label": "Skull Size",
+          "type": "float",
+          "slider": true,
+          "min": 0.08,
+          "max": 0.45,
+          "default": 0.21,
+          "step": 0.01
+        },
+        {
+          "name": "skull_y",
+          "label": "Skull Vertical Position",
+          "type": "float",
+          "slider": true,
+          "min": 0.20,
+          "max": 0.90,
+          "default": 0.76,
+          "step": 0.01
+        },
+        {
+          "name": "show_text",
+          "label": "Show Top Text",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "text_scale",
+          "label": "Top Text Scale",
+          "type": "float",
+          "slider": true,
+          "min": 0.25,
+          "max": 1.50,
+          "default": 0.72,
+          "step": 0.02
+        },
+        {
+          "name": "text_y",
+          "label": "Top Text Vertical Position",
+          "type": "float",
+          "slider": true,
+          "min": 0.05,
+          "max": 0.45,
+          "default": 0.13,
+          "step": 0.01
+        }
+      ]
+    }
+  ]
+}

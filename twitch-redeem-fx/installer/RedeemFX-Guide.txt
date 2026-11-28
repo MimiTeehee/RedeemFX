@@ -1,0 +1,120 @@
+========================================================================
+  RedeemFX - Setup Guide
+========================================================================
+
+Installed components:
+  - Shadertastic 1.3.1
+  - W Speed Slow-Mo, Overdrive Laser Eyes, Phonk Edit & HASAN shaders
+  - RedeemFX (hot-reloadable core + Audio Wobble LFO, +1/-1 Octave Pitch,
+    Webcam Bounce & built-in 7TV/BTTV/Twitch Emote Rain overlay server)
+  - W Speed audio clip + HASAN thunder audio clip + 9 Phonk audio tracks
+  - Google Sans font family (Regular, Bold, Bold Italic)
+
+Live Updates:
+  After this initial install, future updates via RedeemFX-Setup.exe
+  apply LIVE while OBS Studio is open — no OBS restart required.
+
+------------------------------------------------------------------------
+1. Setting Up Each Effect
+------------------------------------------------------------------------
+Open OBS Studio -> Tools -> RedeemFX.
+Use "+ New Effect" to add any preset, or "Duplicate" to make variants.
+
+[ W Speed ]
+  - Applies across all OBS scenes (or one specific scene/source).
+  - Click "Generate Assets" to create hidden "W Speed Text", "W Speed
+    Audio", and attach the W Speed filter automatically.
+
+[ Laser Eyes ]
+  - Pick your Webcam, Gain Mode ("Audio Volume" or "Full Gain"), and
+    Audio Source, then click "Generate Assets".
+  - Each trigger picks a random beam color: Blue, Red, or Yellow.
+  - Always resets to OFF on OBS startup and shutdown so it never stays
+    stuck on if OBS closes mid-redeem.
+
+[ Phonk Edit ]
+  - Freeze-frame B&W beat-synced zoom/radial blur/shake + 9:16 bars +
+    10 skulls + 9 auto-shuffling phonk tracks + {random} meme phrases.
+  - Click "Generate Assets" to create "Phonk Text", "Phonk Audio", and
+    attach Phonk Edit to your scene(s).
+  - Drop extra .ogg/.mp3/.wav files into:
+      C:\ProgramData\obs-studio\plugins\twitch-redeem-fx\data\phonk\
+
+[ Audio Wobble (Pitch LFO / Vintage Exciter) ]
+  - Real-time OBS tape-wobble pitch LFO + optional goofy dual-LFO
+    vintage exciter built right into RedeemFX.
+  - Pick any Audio Source (Desktop Audio, Music, Mic/Aux, etc.), choose
+    "Tape LFO" or "Goofy Exciter", set LFO Speed (Hz), Depth (±st), and
+    Duration, then click "Generate Assets".
+
+[ Pitch Up / Pitch Down (±1 Octave) ]
+  - Clean +1 Octave (+12 st) and -1 Octave (-12 st) real-time audio
+    pitch shift built right into RedeemFX.
+  - Pick your Mic/Aux or Desktop Audio, set Duration, and click
+    "Generate Assets".
+
+[ Webcam Bounce ]
+  - Inspired by insin/obs-bounce (DVD Bounce & Throw & Bounce) in
+    1920x1080 space.
+  - Pick your Webcam, Style ("DVD Bounce" or "Throw & Bounce"), Speed,
+    and Duration. When time runs out, your webcam glides smoothly back
+    to its exact original position. (No OBS filters required!)
+
+[ HASAN ]
+  - Over-the-top high-contrast thunderstorm sky + forked lightning
+    behind you, blazing laser eyes in front, and chaotic random zoom
+    slams / Dutch tilts / radial blur.
+  - Pick your Webcam and Duration, then click "Generate Assets" to
+    attach the filter and create "HASAN Audio" (defaults to -12 dB
+    in your OBS Audio Mixer so it isn't too loud).
+
+[ Emote Rain (Twitch, BTTV & 7TV) ]
+  - Built-in local overlay server (http://127.0.0.1:47891/emote-rain).
+  - Click "Generate Assets" to add the 1920x1080 "Emote Rain Overlay"
+    Browser Source to your OBS scene(s) automatically.
+  - Viewers type any Twitch, BTTV, or 7TV emote name in the redeem text
+    field (including animated 7TV/BTTV/Twitch emotes!) and it rains
+    across the screen.
+
+[ Boss Edit (Live OpenAI Whisper Captions + Sigma Edit) ]
+  - Turns your stream into a cinematic beat-synced Boss TikTok edit with
+    the Sigma theme song (-9 dB default) and LIVE CapCut word-pop
+    captions powered by local OpenAI Whisper (base.en)!
+  - Pick your microphone in "Caption Mic" and click "Generate Assets"
+    to attach "[TikTok] Boss Edit", create "Boss Edit Audio", and add
+    the 1920x1080 "Boss Edit Captions" overlay automatically.
+
+[ Musor Drop ]
+  - Lowers every other OBS audio source automatically, dims the screen
+    with a 10% solid black overlay, and plays the chroma-keyed green
+    screen Musor Drop video cleanly on top, then restores all audio
+    levels automatically when it finishes!
+  - Click "Generate Assets" to create the hidden dim, video, and green
+    screen Chroma Key filter across your scene(s).
+
+------------------------------------------------------------------------
+2. Connect Twitch (one-time)
+------------------------------------------------------------------------
+1. Open "Setup" -> click "Get ID" (https://dev.twitch.tv/console/apps).
+2. Click "+ Register Your Application":
+     Name               : RedeemFX
+     OAuth Redirect URL : http://localhost
+     Category           : Broadcaster Suite
+     Client Type        : Public
+3. Copy the Client ID into Setup -> click "Connect Twitch" -> authorize
+   in browser (grants Channel Points + Bits / Cheers permission).
+4. Open "All Rewards" -> click "Auto-Create Missing" or "Map Selected".
+5. Optional Twitch Bits triggers: set any exact Bit amount (e.g. 100,
+   300, 500) in the "Bits" field on any effect and click Save. Set to 0
+   to disable Bits for that effect. Cheer prefixes (e.g. "Cheer100")
+   are automatically stripped so "Cheer100 KEKW" rains KEKW cleanly!
+
+------------------------------------------------------------------------
+Notes
+------------------------------------------------------------------------
+- Live Twitch redemptions on the same filter/source queue in order
+  automatically so viewers never overlap each other.
+- To hear W Speed / Phonk audio in your headphones too, set Audio
+  Monitoring to "Monitor and Output" in OBS Advanced Audio Properties.
+- To uninstall, run RedeemFX-Setup.exe and click "Uninstall".
+========================================================================

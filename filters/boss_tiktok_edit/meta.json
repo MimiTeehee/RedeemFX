@@ -1,0 +1,69 @@
+{
+  "about": {
+    "author_name": "RedeemFX",
+    "author_url": "https://github.com/xurei/shadertastic",
+    "description": "Boss / Sigma TikTok Edit filter: high-contrast cinematic teal-gold grade, animated widescreen letterbox bars, rhythmic beat zoom pulses, subtle impact flashes, chromatic split, and film grain."
+  },
+  "revision": 1,
+  "metafileVersion": 1,
+  "label": "[TikTok] Boss Edit",
+  "steps": 1,
+  "parameters": [
+    {
+      "name": "effect_time",
+      "label": "Effect Time",
+      "type": "time",
+      "reset_on_show": true,
+      "speed": {
+        "show_ui": false,
+        "default": 1.0
+      }
+    },
+    {
+      "name": "bpm",
+      "label": "Beat BPM",
+      "type": "float",
+      "slider": true,
+      "min": 70.0,
+      "max": 180.0,
+      "default": 116.0,
+      "step": 1.0
+    },
+    {
+      "name": "cinema_bars",
+      "label": "Cinematic Letterbox Bars",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "name": "zoom_intensity",
+      "label": "Beat Zoom Intensity",
+      "type": "float",
+      "slider": true,
+      "min": 0.0,
+      "max": 2.0,
+      "default": 1.15,
+      "step": 0.05
+    },
+    {
+      "name": "contrast_grade",
+      "label": "Sigma Film Contrast",
+      "type": "float",
+      "slider": true,
+      "min": 0.5,
+      "max": 2.0,
+      "default": 1.15,
+      "step": 0.05
+    },
+    {
+      "name": "grain_strength",
+      "label": "Film Grain",
+      "type": "float",
+      "slider": true,
+      "min": 0.0,
+      "max": 0.25,
+      "default": 0.055,
+      "step": 0.005
+    }
+  ]
+}
