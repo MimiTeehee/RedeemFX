@@ -3,11 +3,15 @@
 #include "../src/mini_json.h"
 #include "../src/twitch_eventsub.h"
 #include "../src/twitch_http.h"
+#include "../src/win_util.h"
+
+#include <winhttp.h>
 
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
 using namespace trfx;
 
@@ -238,8 +242,20 @@ int main() {
         std::cout << "[PASS] Live WinHTTP TLS check to id.twitch.tv/oauth2/validate (expected HTTP 401 received)\n";
     }
 
-    // 7. Live Emote Rain 7TV / BTTV resolution test
+    // 7. Live Emote Rain 7TV / BTTV resolution + proxy allowlist + local HTTP canvas test
     {
+        CHECK(EmoteRainService::is_allowed_emote_url("https://cdn.7tv.app/emote/abc/2x.webp"));
+        CHECK(EmoteRainService::is_allowed_emote_url("https://cdn.betterttv.net/emote/def/2x.webp"));
+        CHECK(EmoteRainService::is_allowed_emote_url("https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0"));
+        CHECK(EmoteRainService::is_allowed_emote_url("https://cdn.frankerfacez.com/emote/123/2"));
+        CHECK(!EmoteRainService::is_allowed_emote_url("http://cdn.7tv.app/emote/abc/2x.webp"));
+        CHECK(!EmoteRainService::is_allowed_emote_url("https://127.0.0.1/emote.webp"));
+        CHECK(!EmoteRainService::is_allowed_emote_url("https://evil.example/emote.webp"));
+        CHECK(!EmoteRainService::is_allowed_emote_url("https://cdn.7tv.app/a\r\nb"));
+
+        CHECK(EmoteRainService::url_decode("https%3A%2F%2Fcdn.7tv.app%2Femote%2F1%2F2x.webp") ==
+              "https://cdn.7tv.app/emote/1/2x.webp");
+
         auto toks = EmoteRainService::tokenize_emote_input("  KEKW   :tf:  ");
         CHECK(toks.size() == 2 && toks[0] == "KEKW" && toks[1] == ":tf:");
 
@@ -247,7 +263,92 @@ int main() {
         std::vector<std::string> matched;
         auto urls = svc.resolve_emote_urls_sync("KEKW :tf:", "", "", "", &matched);
         CHECK(urls.size() == 2);
+        CHECK(urls[0].find("/2x.webp") != std::string::npos);
+        CHECK(urls[1].find("/2x.webp") != std::string::npos);
         std::cout << "[PASS] Live 7TV/BTTV Emote Rain resolver (" << urls.size() << " emotes: " << urls[0] << " + " << urls[1] << ")\n";
+
+        auto local_get = [](const std::string &path, int &out_status, std::string &out_ctype, std::string &out_acao, std::string &out_body) -> bool {
+            out_status = 0;
+            out_ctype.clear();
+            out_acao.clear();
+            out_body.clear();
+            HINTERNET hS = WinHttpOpen(L"RedeemFXTest/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!hS) return false;
+            WinHttpSetTimeouts(hS, 4000, 4000, 8000, 8000);
+            HINTERNET hC = WinHttpConnect(hS, L"127.0.0.1", static_cast<INTERNET_PORT>(EMOTE_RAIN_PORT), 0);
+            if (!hC) { WinHttpCloseHandle(hS); return false; }
+            std::wstring wp = utf8_to_wide(path);
+            HINTERNET hR = WinHttpOpenRequest(hC, L"GET", wp.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+            if (!hR) { WinHttpCloseHandle(hC); WinHttpCloseHandle(hS); return false; }
+            BOOL ok = WinHttpSendRequest(hR, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+            if (ok) ok = WinHttpReceiveResponse(hR, nullptr);
+            if (ok) {
+                DWORD st = 0, st_sz = sizeof(st);
+                WinHttpQueryHeaders(hR, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &st_sz, WINHTTP_NO_HEADER_INDEX);
+                out_status = static_cast<int>(st);
+
+                wchar_t ct[128]{};
+                DWORD ct_sz = sizeof(ct);
+                if (WinHttpQueryHeaders(hR, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, ct, &ct_sz, WINHTTP_NO_HEADER_INDEX)) {
+                    out_ctype = wide_cstr_to_utf8(ct);
+                }
+                wchar_t hdrs[1024]{};
+                DWORD hdrs_sz = sizeof(hdrs);
+                if (WinHttpQueryHeaders(hR, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, hdrs, &hdrs_sz, WINHTTP_NO_HEADER_INDEX)) {
+                    std::string rawh = to_lower_ascii(wide_cstr_to_utf8(hdrs));
+                    if (rawh.find("access-control-allow-origin: *") != std::string::npos) {
+                        out_acao = "*";
+                    }
+                }
+                DWORD avail = 0;
+                while (WinHttpQueryDataAvailable(hR, &avail) && avail > 0) {
+                    std::string chunk(avail, '\0');
+                    DWORD rd = 0;
+                    if (!WinHttpReadData(hR, chunk.data(), avail, &rd) || rd == 0) break;
+                    out_body.append(chunk.data(), rd);
+                }
+            }
+            WinHttpCloseHandle(hR);
+            WinHttpCloseHandle(hC);
+            WinHttpCloseHandle(hS);
+            return ok != FALSE;
+        };
+
+        svc.start([](const std::string &) {});
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        int st = 0;
+        std::string ctype, acao, body;
+        CHECK(local_get("/emote-rain", st, ctype, acao, body));
+        CHECK(st == 200);
+        CHECK(body.find("<canvas id=\"stage\"") != std::string::npos);
+        CHECK(body.find("ImageDecoder") != std::string::npos);
+        CHECK(body.find("drop-shadow") == std::string::npos);
+        CHECK(body.find("will-change") == std::string::npos);
+
+        // Animated 7TV emote proxy fetch test (:tf: or animated CatJam/KEKW on BTTV)
+        std::string anim_bttv = "https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/2x.webp";
+        CHECK(local_get("/emote-proxy?u=" + url_encode(anim_bttv), st, ctype, acao, body));
+        CHECK(st == 200);
+        CHECK(to_lower_ascii(ctype).find("image/webp") != std::string::npos);
+        CHECK(acao == "*");
+        CHECK(body.size() > 1000);
+
+        // Cache hit second fetch
+        std::string body2;
+        int st2 = 0;
+        CHECK(local_get("/emote-proxy?u=" + url_encode(anim_bttv), st2, ctype, acao, body2));
+        CHECK(st2 == 200 && body2.size() == body.size());
+
+        // Disallowed host rejected cleanly
+        CHECK(local_get("/emote-proxy?u=" + url_encode("https://evil.example/x.webp"), st, ctype, acao, body));
+        CHECK(st == 400);
+
+        CHECK(local_get("/favicon.ico", st, ctype, acao, body));
+        CHECK(st == 204);
+
+        svc.stop();
+        std::cout << "[PASS] Live Emote Rain canvas HTML & same-origin WebP proxy\n";
     }
 
     std::cout << "\nALL TESTS PASSED!\n";

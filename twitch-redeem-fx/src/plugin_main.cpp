@@ -6,11 +6,8 @@
 #include "plugin_ui.h"
 #include "twitch_eventsub.h"
 #include "twitch_http.h"
+#include "win_util.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <shellapi.h>
 
 #include <atomic>
@@ -42,14 +39,6 @@ struct BgJobGuard {
     ~BgJobGuard() { g_bg_jobs.fetch_sub(1, std::memory_order_acq_rel); }
 };
 
-static std::wstring utf8_to_wide_main(const std::string &s) {
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
-
 static void copy_text_to_clipboard(const std::string &text) {
     if (!OpenClipboard(nullptr)) return;
     EmptyClipboard();
@@ -66,7 +55,7 @@ static void copy_text_to_clipboard(const std::string &text) {
 }
 
 static void log_both(const std::string &msg) {
-    blog(LOG_INFO, "[twitch-redeem-fx] %s", msg.c_str());
+    blog(LOG_INFO, "[redeemfx] %s", msg.c_str());
     ui_post_log(msg);
 }
 
@@ -280,7 +269,7 @@ static void begin_device_auth(const std::string &client_id) {
         ui_post_status("Authorize in browser — Code copied: " + info.user_code, false);
         log_both("Open " + info.verification_uri + " and approve code: " + info.user_code + " (copied to clipboard!)");
 
-        std::wstring wuri = utf8_to_wide_main(info.verification_uri);
+        std::wstring wuri = utf8_to_wide(info.verification_uri);
         ShellExecuteW(nullptr, L"open", wuri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 
         int interval = (std::max)(info.interval_sec, 3);

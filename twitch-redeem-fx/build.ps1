@@ -1,10 +1,29 @@
 $ErrorActionPreference = "Stop"
 
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
 $Root       = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RepoRoot   = Split-Path -Parent $Root
 $BuildDir   = Join-Path $Root "build"
 $DistDir    = Join-Path $Root "dist\twitch-redeem-fx\bin\64bit"
 $TestObjDir = Join-Path $BuildDir "test_obj"
 New-Item -ItemType Directory -Force -Path $BuildDir, $DistDir, $TestObjDir | Out-Null
+
+# Repack Shadertastic .filter.shadertastic bundles directly from filters/*/ sources
+$ShaderPacks = @(
+    @{ Src = Join-Path $RepoRoot "filters\w_speed_slowmo";                      Dst = Join-Path $RepoRoot "w_speed_slowmo.filter.shadertastic" },
+    @{ Src = Join-Path $RepoRoot "filters\face_detection_overdrive_laser_eyes"; Dst = Join-Path $RepoRoot "face_detection_overdrive_laser_eyes.filter.shadertastic" },
+    @{ Src = Join-Path $RepoRoot "filters\phonk_edit";                          Dst = Join-Path $RepoRoot "phonk_edit.filter.shadertastic" },
+    @{ Src = Join-Path $RepoRoot "filters\face_detection_thunder_aura";         Dst = Join-Path $RepoRoot "face_detection_thunder_aura.filter.shadertastic" },
+    @{ Src = Join-Path $RepoRoot "filters\boss_tiktok_edit";                    Dst = Join-Path $RepoRoot "boss_tiktok_edit.filter.shadertastic" }
+)
+foreach ($sp in $ShaderPacks) {
+    if (Test-Path $sp.Src) {
+        if (Test-Path $sp.Dst) { Remove-Item -Force $sp.Dst }
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($sp.Src, $sp.Dst, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    }
+}
 
 $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $VsPath = & $VsWhere -latest -property installationPath
@@ -93,6 +112,8 @@ EXPORTS
 Set-Content -Path (Join-Path $BuildDir "obs.def") -Value $ObsDef -Encoding ASCII
 Set-Content -Path (Join-Path $BuildDir "obs-frontend-api.def") -Value $FrontendDef -Encoding ASCII
 
+$FinalSetup = Join-Path $RepoRoot "RedeemFX-Setup.exe"
+
 $CmdScript = @"
 @echo off
 call "$VcVars" >nul
@@ -162,7 +183,7 @@ cl /nologo /std:c++20 /O2 /W4 /WX /EHsc /MT /utf-8 /DUNICODE /D_UNICODE /DWIN32_
     /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTUAC:NO /MANIFESTINPUT:"$Root\installer\installer.manifest" user32.lib gdi32.lib gdiplus.lib comctl32.lib shell32.lib ole32.lib advapi32.lib dwmapi.lib uxtheme.lib
 if errorlevel 1 exit /b 1
 
-copy /Y "$Root\dist\RedeemFX-Setup.exe" "z:\wuh\RedeemFX-Setup.exe" >nul
+copy /Y "$Root\dist\RedeemFX-Setup.exe" "$FinalSetup" >nul
 if errorlevel 1 exit /b 1
 "@
 
@@ -177,4 +198,4 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "`nBuild Succeeded!" -ForegroundColor Green
 Write-Host "  Loader DLL : $DistDir\twitch-redeem-fx.dll"
 Write-Host "  Core DLL   : $DistDir\redeemfx-core.dll"
-Write-Host "  Setup EXE  : z:\wuh\RedeemFX-Setup.exe"
+Write-Host "  Setup EXE  : $FinalSetup"

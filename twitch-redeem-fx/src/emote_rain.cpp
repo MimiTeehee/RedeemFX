@@ -7,7 +7,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <windows.h>
+#include "win_util.h"
 #include <winhttp.h>
 
 #include <algorithm>
@@ -19,14 +19,6 @@
 namespace trfx {
 
 namespace {
-
-static std::wstring utf8_to_wide_er(const std::string &s) {
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
 
 static bool winhttp_request_simple(
     const wchar_t *method,
@@ -89,11 +81,94 @@ static bool winhttp_request_simple(
     return ok && out_status >= 200 && out_status < 300;
 }
 
-static bool is_allowed_emote_url(const std::string &s) {
-    return s.rfind("https://cdn.7tv.app/", 0) == 0 ||
-           s.rfind("https://cdn.betterttv.net/", 0) == 0 ||
-           s.rfind("https://static-cdn.jtvnw.net/", 0) == 0 ||
-           s.rfind("https://cdn.frankerfacez.com/", 0) == 0;
+static bool winhttp_fetch_url_bytes(const std::string &url, std::string &out_content_type, std::string &out_body) {
+    out_content_type.clear();
+    out_body.clear();
+
+    std::wstring wurl = utf8_to_wide(url);
+    URL_COMPONENTS uc{};
+    uc.dwStructSize      = sizeof(uc);
+    uc.dwHostNameLength  = static_cast<DWORD>(-1);
+    uc.dwUrlPathLength   = static_cast<DWORD>(-1);
+    uc.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
+        return false;
+    }
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS || !uc.lpszHostName || uc.dwHostNameLength == 0) {
+        return false;
+    }
+
+    std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+    std::wstring path = (uc.lpszUrlPath && uc.dwUrlPathLength > 0)
+        ? std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength)
+        : std::wstring(L"/");
+    if (uc.dwExtraInfoLength > 0 && uc.lpszExtraInfo) {
+        path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    }
+    INTERNET_PORT port = uc.nPort ? uc.nPort : INTERNET_DEFAULT_HTTPS_PORT;
+
+    HINTERNET hSession = WinHttpOpen(L"RedeemFX/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 5000, 5000, 6000, 8000);
+
+    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), port, 0);
+    if (!hConnect) {
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!hReq) {
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (ok) ok = WinHttpReceiveResponse(hReq, nullptr);
+
+    DWORD status = 0;
+    bool too_large = false;
+    std::string ctype = "application/octet-stream";
+
+    if (ok) {
+        DWORD st_sz = sizeof(status);
+        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &st_sz, WINHTTP_NO_HEADER_INDEX);
+
+        wchar_t ct_buf[128]{};
+        DWORD ct_sz = sizeof(ct_buf);
+        if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX, ct_buf, &ct_sz, WINHTTP_NO_HEADER_INDEX) && ct_buf[0]) {
+            std::string raw_ct = wide_cstr_to_utf8(ct_buf);
+            auto semi = raw_ct.find(';');
+            if (semi != std::string::npos) raw_ct.resize(semi);
+            raw_ct = trim_ascii(raw_ct);
+            if (!raw_ct.empty()) ctype = raw_ct;
+        }
+
+        const size_t MAX_EMOTE_BYTES = 3 * 1024 * 1024;
+        DWORD avail = 0;
+        while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+            std::string chunk(avail, '\0');
+            DWORD read = 0;
+            if (!WinHttpReadData(hReq, chunk.data(), avail, &read) || read == 0) break;
+            if (out_body.size() + read > MAX_EMOTE_BYTES) {
+                too_large = true;
+                break;
+            }
+            out_body.append(chunk.data(), read);
+        }
+    }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+
+    if (!ok || too_large || status < 200 || status >= 300 || out_body.empty()) {
+        out_body.clear();
+        return false;
+    }
+    out_content_type = ctype;
+    return true;
 }
 
 static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
@@ -112,55 +187,232 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     pointer-events: none;
   }
   #stage {
-    position: fixed;
-    inset: 0;
+    display: block;
     width: 1920px;
     height: 1080px;
-    overflow: hidden;
-  }
-  .emote-drop {
-    position: absolute;
-    left: 0;
-    top: 0;
-    will-change: transform, opacity;
-    object-fit: contain;
-    user-select: none;
-    filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
   }
 </style>
 </head>
 <body>
-<div id="stage"></div>
+<canvas id="stage" width="1920" height="1080"></canvas>
 <script>
 (function() {
-  const stage = document.getElementById('stage');
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: true });
   const drops = [];
+  const spriteCache = new Map();
+  const inFlightLoads = new Map();
+  const MAX_CACHED_SPRITES = 12;
+  const MAX_DECODED_FRAMES = 60;
+  const MAX_BITMAP_DIM = 160;
   let rafId = 0;
-  let lastTs = 0;
+  let lastActiveAt = Date.now();
 
-  function spawnBurst(payload) {
+  function isSpriteInUse(url) {
+    for (let i = 0; i < drops.length; i++) {
+      if (drops[i].url === url) return true;
+    }
+    return false;
+  }
+
+  function closeSpriteBitmaps(sprite) {
+    if (!sprite || !Array.isArray(sprite.frames)) return;
+    for (let i = 0; i < sprite.frames.length; i++) {
+      try {
+        if (sprite.frames[i].bitmap) sprite.frames[i].bitmap.close();
+      } catch (e) {}
+    }
+    sprite.frames = [];
+  }
+
+  function evictOldestUnusedSprite() {
+    while (spriteCache.size >= MAX_CACHED_SPRITES) {
+      let oldestKey = null;
+      let oldestTs = Infinity;
+      for (const [k, sp] of spriteCache.entries()) {
+        if (isSpriteInUse(k)) continue;
+        if (sp.lastUsed < oldestTs) {
+          oldestTs = sp.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      const victim = spriteCache.get(oldestKey);
+      spriteCache.delete(oldestKey);
+      closeSpriteBitmaps(victim);
+    }
+  }
+
+  function releaseIdleSprites(now) {
+    if (drops.length > 0 || spriteCache.size === 0) return;
+    if (now - lastActiveAt < 15000) return;
+    for (const sp of spriteCache.values()) {
+      closeSpriteBitmaps(sp);
+    }
+    spriteCache.clear();
+  }
+
+  async function decodeWithImageDecoder(buf, mime) {
+    if (typeof ImageDecoder !== 'function') return null;
+    if (!(await ImageDecoder.isTypeSupported(mime))) return null;
+
+    const decoder = new ImageDecoder({ data: buf, type: mime });
+    try {
+      await decoder.tracks.ready;
+      const track = decoder.tracks.selectedTrack;
+      const frameCount = Math.max(1, (track && track.frameCount) ? track.frameCount : 1);
+      const step = Math.max(1, Math.ceil(frameCount / MAX_DECODED_FRAMES));
+      const frames = [];
+      let totalMs = 0;
+      let baseW = 112;
+      let baseH = 112;
+
+      for (let idx = 0; idx < frameCount; idx += step) {
+        const decoded = await decoder.decode({ frameIndex: idx });
+        const vf = decoded.image;
+        try {
+          const srcW = vf.displayWidth || vf.codedWidth || 112;
+          const srcH = vf.displayHeight || vf.codedHeight || 112;
+          if (idx === 0) {
+            baseW = srcW;
+            baseH = srcH;
+          }
+          const scale = Math.min(1, MAX_BITMAP_DIM / Math.max(1, srcW, srcH));
+          const rw = Math.max(1, Math.round(srcW * scale));
+          const rh = Math.max(1, Math.round(srcH * scale));
+          const bitmap = await createImageBitmap(vf, {
+            resizeWidth: rw,
+            resizeHeight: rh,
+            resizeQuality: 'medium'
+          });
+          const rawUs = (vf.duration && vf.duration > 0) ? vf.duration : 50000;
+          const durationMs = Math.max(20, Math.round(rawUs / 1000) * step);
+          totalMs += durationMs;
+          frames.push({ bitmap, durationMs, endMs: totalMs });
+        } finally {
+          vf.close();
+        }
+      }
+
+      if (frames.length === 0) return null;
+      return { frames, totalMs: Math.max(20, totalMs), w: baseW, h: baseH, lastUsed: Date.now() };
+    } finally {
+      try { decoder.close(); } catch (e) {}
+    }
+  }
+
+  async function decodeWithBitmapFallback(buf, mime) {
+    const blob = new Blob([buf], { type: mime });
+    const rawBmp = await createImageBitmap(blob);
+    const w = rawBmp.width || 112;
+    const h = rawBmp.height || 112;
+    const scale = Math.min(1, MAX_BITMAP_DIM / Math.max(1, w, h));
+    let bitmap = rawBmp;
+    if (scale < 1) {
+      const rw = Math.max(1, Math.round(w * scale));
+      const rh = Math.max(1, Math.round(h * scale));
+      bitmap = await createImageBitmap(rawBmp, {
+        resizeWidth: rw,
+        resizeHeight: rh,
+        resizeQuality: 'medium'
+      });
+      rawBmp.close();
+    }
+    return {
+      frames: [{ bitmap, durationMs: 1000, endMs: 1000 }],
+      totalMs: 1000,
+      w,
+      h,
+      lastUsed: Date.now()
+    };
+  }
+
+  async function loadSprite(url) {
+    const cached = spriteCache.get(url);
+    if (cached && cached.frames && cached.frames.length > 0) {
+      cached.lastUsed = Date.now();
+      return cached;
+    }
+    if (inFlightLoads.has(url)) {
+      return inFlightLoads.get(url);
+    }
+
+    const job = (async () => {
+      const resp = await fetch('/emote-proxy?u=' + encodeURIComponent(url));
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const mime = (resp.headers.get('content-type') || 'image/webp').split(';')[0].trim().toLowerCase();
+      const buf = await resp.arrayBuffer();
+
+      let sprite = null;
+      try {
+        sprite = await decodeWithImageDecoder(buf, mime);
+      } catch (e) {
+        sprite = null;
+      }
+      if (!sprite) {
+        sprite = await decodeWithBitmapFallback(buf, mime);
+      }
+
+      evictOldestUnusedSprite();
+      sprite.lastUsed = Date.now();
+      spriteCache.set(url, sprite);
+      return sprite;
+    })();
+
+    inFlightLoads.set(url, job);
+    try {
+      return await job;
+    } finally {
+      inFlightLoads.delete(url);
+    }
+  }
+
+  function pickFrame(sprite, elapsedMs) {
+    const frames = sprite.frames;
+    if (frames.length === 1) return frames[0].bitmap;
+    const tMod = ((elapsedMs % sprite.totalMs) + sprite.totalMs) % sprite.totalMs;
+    for (let i = 0; i < frames.length; i++) {
+      if (tMod < frames[i].endMs) return frames[i].bitmap;
+    }
+    return frames[frames.length - 1].bitmap;
+  }
+
+  async function spawnBurst(payload) {
     const urls = Array.isArray(payload.urls) ? payload.urls.filter(Boolean) : [];
     if (!urls.length) return;
     const count = Math.max(8, Math.min(180, payload.count || 65));
     const durMs = Math.max(1500, Math.min(25000, payload.duration_ms || 6000));
     const baseSize = Math.max(36, Math.min(220, payload.size || 96));
     const spawnSpan = Math.min(durMs * 0.52, 4200);
-    const now = Date.now();
 
+    const uniqueUrls = Array.from(new Set(urls));
+    const settled = await Promise.allSettled(uniqueUrls.map(u => loadSprite(u)));
+    const ready = [];
+    for (let i = 0; i < uniqueUrls.length; i++) {
+      if (settled[i].status === 'fulfilled' && settled[i].value) {
+        ready.push({ url: uniqueUrls[i], sprite: settled[i].value });
+      }
+    }
+    if (!ready.length) return;
+
+    const now = Date.now();
+    lastActiveAt = now;
     for (let i = 0; i < count; i++) {
-      const url = urls[i % urls.length];
-      const img = document.createElement('img');
-      img.className = 'emote-drop';
+      const picked = ready[i % ready.length];
+      const sprite = picked.sprite;
       const scale = 0.65 + Math.random() * 0.72;
       const sz = Math.round(baseSize * scale);
-      img.style.width = sz + 'px';
-      img.style.height = sz + 'px';
-      img.style.opacity = '0';
-      img.style.transform = 'translate3d(-9999px,-9999px,0)';
-      img.decoding = 'async';
+      const asp = (sprite.h > 0) ? (sprite.w / sprite.h) : 1.0;
+      let dw = sz;
+      let dh = sz;
+      if (asp >= 1.0) {
+        dh = sz / asp;
+      } else {
+        dw = sz * asp;
+      }
 
-      const x0 = Math.random() * (1920 - sz);
-      const y0 = -sz - 24 - Math.random() * 180;
+      const x0 = Math.random() * Math.max(1, 1920 - dw);
+      const y0 = -dh - 24 - Math.random() * 180;
       const vy0 = 280 + Math.random() * 340;
       const grav = 420 + Math.random() * 380;
       const swayAmp = 28 + Math.random() * 68;
@@ -170,23 +422,18 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
       const rotSpd = (Math.random() - 0.5) * 190;
       const delay = Math.random() * spawnSpan;
       const startAt = now + delay;
-      // Hard wall-clock deadline so no drop can ever stay stuck even if OBS pauses rAF
       const killAt = startAt + 6500;
+      const animEpoch = now + Math.random() * 1500;
 
-      const drop = {
-        el: img, dead: false,
-        startAt, killAt,
+      drops.push({
+        url: picked.url,
+        sprite,
+        startAt, killAt, animEpoch,
         x0, y0, vy0, grav,
         swayAmp, swayFreq, swayPhase,
-        rot0, rotSpd, sz
-      };
-      img.onerror = function() {
-        drop.dead = true;
-        if (img.parentNode) img.parentNode.removeChild(img);
-      };
-      img.src = url;
-      stage.appendChild(img);
-      drops.push(drop);
+        rot0, rotSpd,
+        sz, dw, dh
+      });
     }
 
     if (!rafId) {
@@ -196,14 +443,13 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
 
   function sweepExpired(now) {
     for (let i = drops.length - 1; i >= 0; i--) {
-      const d = drops[i];
-      if (d.dead || now >= d.killAt) {
-        if (d.el && d.el.parentNode) d.el.parentNode.removeChild(d.el);
+      if (now >= drops[i].killAt) {
         drops.splice(i, 1);
       }
     }
-    if (drops.length === 0 && stage.childNodes.length > 0) {
-      stage.textContent = '';
+    if (drops.length === 0) {
+      ctx.clearRect(0, 0, 1920, 1080);
+      releaseIdleSprites(now);
     }
   }
 
@@ -211,37 +457,46 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     rafId = 0;
     try {
       const now = Date.now();
+      ctx.clearRect(0, 0, 1920, 1080);
+
       for (let i = drops.length - 1; i >= 0; i--) {
         const d = drops[i];
-        if (d.dead || now >= d.killAt) {
-          if (d.el && d.el.parentNode) d.el.parentNode.removeChild(d.el);
+        if (now >= d.killAt) {
           drops.splice(i, 1);
           continue;
         }
         if (now < d.startAt) continue;
 
-        // Closed-form wall-clock kinematics: immune to rAF throttling or scene switches!
         const age = (now - d.startAt) / 1000;
         const y = d.y0 + d.vy0 * age + 0.5 * d.grav * age * age;
-        if (y > 1140 + d.sz) {
-          if (d.el && d.el.parentNode) d.el.parentNode.removeChild(d.el);
+        if (y > 1140 + d.dh) {
           drops.splice(i, 1);
           continue;
         }
 
         const x = d.x0 + Math.sin(age * d.swayFreq + d.swayPhase) * d.swayAmp;
-        const rot = d.rot0 + d.rotSpd * age;
+        const rotRad = (d.rot0 + d.rotSpd * age) * (Math.PI / 180);
 
         let alpha = 1.0;
         if (age < 0.16) alpha = age / 0.16;
         if (y > 960) alpha = Math.max(0, 1.0 - (y - 960) / 160);
+        if (alpha <= 0.002) continue;
 
-        d.el.style.opacity = alpha.toFixed(3);
-        d.el.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0) rotate(' + rot.toFixed(1) + 'deg)';
+        const bmp = pickFrame(d.sprite, now - d.animEpoch);
+        if (!bmp) continue;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(x + d.dw * 0.5, y + d.dh * 0.5);
+        ctx.rotate(rotRad);
+        ctx.drawImage(bmp, -d.dw * 0.5, -d.dh * 0.5, d.dw, d.dh);
+        ctx.restore();
       }
 
-      if (drops.length === 0 && stage.childNodes.length > 0) {
-        stage.textContent = '';
+      if (drops.length > 0) {
+        lastActiveAt = now;
+      } else {
+        ctx.clearRect(0, 0, 1920, 1080);
       }
     } catch (e) {}
 
@@ -250,7 +505,7 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     }
   }
 
-  // Watchdog sweeps any expired drops even when OBS suspends requestAnimationFrame
+  // Watchdog sweeps expired drops and frees decoded sprite bitmaps when idle
   setInterval(function() {
     sweepExpired(Date.now());
   }, 500);
@@ -442,10 +697,16 @@ void EmoteRainService::start(std::function<void(const std::string &)> log_cb) {
     }
 
     WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    wsa_started_ = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
 
     SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (ls == INVALID_SOCKET) return;
+    if (ls == INVALID_SOCKET) {
+        if (wsa_started_) {
+            WSACleanup();
+            wsa_started_ = false;
+        }
+        return;
+    }
 
     int yes = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&yes), sizeof(yes));
@@ -458,6 +719,10 @@ void EmoteRainService::start(std::function<void(const std::string &)> log_cb) {
     if (bind(ls, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
         listen(ls, 16) != 0) {
         closesocket(ls);
+        if (wsa_started_) {
+            WSACleanup();
+            wsa_started_ = false;
+        }
         return;
     }
 
@@ -493,6 +758,11 @@ void EmoteRainService::stop() {
 
     for (int i = 0; i < 300 && active_jobs_.load(std::memory_order_acquire) > 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    if (wsa_started_) {
+        WSACleanup();
+        wsa_started_ = false;
     }
 }
 
@@ -541,12 +811,131 @@ void EmoteRainService::server_loop() {
     }
 }
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+std::string EmoteRainService::url_decode(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            int hi = hex_val(s[i + 1]);
+            int lo = hex_val(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        } else if (s[i] == '+') {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+bool EmoteRainService::is_allowed_emote_url(const std::string &url) {
+    if (url.size() < 12 || url.size() > 512) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F) return false;
+    }
+    return url.rfind("https://cdn.7tv.app/", 0) == 0 ||
+           url.rfind("https://cdn.betterttv.net/", 0) == 0 ||
+           url.rfind("https://static-cdn.jtvnw.net/", 0) == 0 ||
+           url.rfind("https://cdn.frankerfacez.com/", 0) == 0;
+}
+
+static void send_simple_status(SOCKET cs, const char *status_line) {
+    std::ostringstream oss;
+    oss << status_line << "\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+    std::string resp = oss.str();
+    send_all(cs, resp.data(), resp.size());
+}
+
+static void send_proxy_bytes(SOCKET cs, const std::string &ctype, const std::string &body) {
+    std::ostringstream oss;
+    oss << "HTTP/1.1 200 OK\r\n"
+        << "Content-Type: " << ctype << "\r\n"
+        << "Content-Length: " << body.size() << "\r\n"
+        << "Access-Control-Allow-Origin: *\r\n"
+        << "Cache-Control: public, max-age=3600\r\n"
+        << "Connection: close\r\n\r\n";
+    std::string hdr = oss.str();
+    if (send_all(cs, hdr.data(), hdr.size()) && !body.empty()) {
+        send_all(cs, body.data(), body.size());
+    }
+}
+
+void EmoteRainService::serve_emote_proxy_async(uintptr_t sock_val, const std::string &target_url) {
+    SOCKET cs = static_cast<SOCKET>(sock_val);
+    {
+        ProxyCacheEntry cached;
+        bool hit = false;
+        {
+            std::lock_guard<std::mutex> lk(proxy_mu_);
+            auto it = proxy_cache_.find(target_url);
+            if (it != proxy_cache_.end()) {
+                cached = it->second;
+                hit = true;
+            }
+        }
+        if (hit) {
+            send_proxy_bytes(cs, cached.content_type, cached.body);
+            closesocket(cs);
+            return;
+        }
+    }
+
+    if (!running_.load()) {
+        closesocket(cs);
+        return;
+    }
+
+    active_jobs_.fetch_add(1, std::memory_order_acq_rel);
+    std::thread([this, sock_val, target_url]() {
+        struct Guard {
+            std::atomic<int> &c;
+            ~Guard() { c.fetch_sub(1, std::memory_order_acq_rel); }
+        } g{ active_jobs_ };
+
+        SOCKET s = static_cast<SOCKET>(sock_val);
+        if (!running_.load()) {
+            closesocket(s);
+            return;
+        }
+
+        std::string ctype, body;
+        if (winhttp_fetch_url_bytes(target_url, ctype, body)) {
+            {
+                std::lock_guard<std::mutex> lk(proxy_mu_);
+                if (proxy_cache_.find(target_url) == proxy_cache_.end()) {
+                    while (proxy_order_.size() >= 24) {
+                        proxy_cache_.erase(proxy_order_.front());
+                        proxy_order_.erase(proxy_order_.begin());
+                    }
+                    proxy_cache_[target_url] = ProxyCacheEntry{ctype, body};
+                    proxy_order_.push_back(target_url);
+                }
+            }
+            send_proxy_bytes(s, ctype, body);
+        } else {
+            send_simple_status(s, "HTTP/1.1 502 Bad Gateway");
+        }
+        closesocket(s);
+    }).detach();
+}
+
 void EmoteRainService::handle_http_client(uintptr_t sock_val) {
     SOCKET cs = static_cast<SOCKET>(sock_val);
     DWORD timeout_ms = 2000;
     setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout_ms), sizeof(timeout_ms));
 
-    char buf[2048]{};
+    char buf[4096]{};
     int n = recv(cs, buf, sizeof(buf) - 1, 0);
     if (n <= 0) {
         closesocket(cs);
@@ -557,8 +946,15 @@ void EmoteRainService::handle_http_client(uintptr_t sock_val) {
     size_t line_end = req.find("\r\n");
     std::string first_line = (line_end != std::string::npos) ? req.substr(0, line_end) : req;
 
-    if (first_line.find("GET /events") == 0 || first_line.find("GET /boss-events") == 0) {
-        bool is_boss = (first_line.find("GET /boss-events") == 0);
+    std::string method, target;
+    {
+        std::istringstream ls(first_line);
+        ls >> method >> target;
+    }
+
+    if (method == "GET" && (target == "/events" || target.rfind("/events?", 0) == 0 ||
+                            target == "/boss-events" || target.rfind("/boss-events?", 0) == 0)) {
+        bool is_boss = (target.rfind("/boss-events", 0) == 0);
         const char *hdr =
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: text/event-stream\r\n"
@@ -576,17 +972,54 @@ void EmoteRainService::handle_http_client(uintptr_t sock_val) {
         return;
     }
 
-    // Serve HTML overlay for /boss-edit or /emote-rain
-    std::string body = (first_line.find("GET /boss-edit") == 0) ? std::string(kBossOverlayHtml) : std::string(kOverlayHtml);
-    std::ostringstream oss;
-    oss << "HTTP/1.1 200 OK\r\n"
-        << "Content-Type: text/html; charset=utf-8\r\n"
-        << "Cache-Control: no-store\r\n"
-        << "Content-Length: " << body.size() << "\r\n"
-        << "Connection: close\r\n\r\n"
-        << body;
-    std::string resp = oss.str();
-    send_all(cs, resp.data(), resp.size());
+    if (method == "GET" && target.rfind("/emote-proxy?", 0) == 0) {
+        std::string query = target.substr(std::strlen("/emote-proxy?"));
+        std::string raw_u;
+        size_t pos = 0;
+        while (pos < query.size()) {
+            size_t amp = query.find('&', pos);
+            std::string part = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+            if (part.rfind("u=", 0) == 0) {
+                raw_u = part.substr(2);
+                break;
+            }
+            if (amp == std::string::npos) break;
+            pos = amp + 1;
+        }
+        std::string decoded = url_decode(raw_u);
+        if (!is_allowed_emote_url(decoded)) {
+            send_simple_status(cs, "HTTP/1.1 400 Bad Request");
+            closesocket(cs);
+            return;
+        }
+        serve_emote_proxy_async(sock_val, decoded);
+        return;
+    }
+
+    if (method == "GET" && target == "/favicon.ico") {
+        send_simple_status(cs, "HTTP/1.1 204 No Content");
+        closesocket(cs);
+        return;
+    }
+
+    if (method == "GET" && (target == "/boss-edit" || target.rfind("/boss-edit?", 0) == 0 ||
+                            target == "/emote-rain" || target.rfind("/emote-rain?", 0) == 0 ||
+                            target == "/")) {
+        std::string body = (target.rfind("/boss-edit", 0) == 0) ? std::string(kBossOverlayHtml) : std::string(kOverlayHtml);
+        std::ostringstream oss;
+        oss << "HTTP/1.1 200 OK\r\n"
+            << "Content-Type: text/html; charset=utf-8\r\n"
+            << "Cache-Control: no-store\r\n"
+            << "Content-Length: " << body.size() << "\r\n"
+            << "Connection: close\r\n\r\n"
+            << body;
+        std::string resp = oss.str();
+        send_all(cs, resp.data(), resp.size());
+        closesocket(cs);
+        return;
+    }
+
+    send_simple_status(cs, "HTTP/1.1 404 Not Found");
     closesocket(cs);
 }
 
@@ -666,7 +1099,7 @@ void EmoteRainService::ensure_caches_loaded(
 
     // 1. 7TV Channel Active Emotes (highest priority!)
     if (!broadcaster_id.empty()) {
-        if (winhttp_request_simple(L"GET", L"7tv.io", L"/v3/users/twitch/" + utf8_to_wide_er(broadcaster_id), L"", "", st, resp)) {
+        if (winhttp_request_simple(L"GET", L"7tv.io", L"/v3/users/twitch/" + utf8_to_wide(broadcaster_id), L"", "", st, resp)) {
             mini_json::Value root;
             if (mini_json::parse(resp, root) && root.is_object()) {
                 const mini_json::Value *eset = root.get("emote_set");
@@ -676,7 +1109,7 @@ void EmoteRainService::ensure_caches_loaded(
                         std::string name = e.get_string("name");
                         std::string id   = e.get_string("id");
                         if (!name.empty() && !id.empty()) {
-                            add_emote(name, "https://cdn.7tv.app/emote/" + id + "/4x.webp", true);
+                            add_emote(name, "https://cdn.7tv.app/emote/" + id + "/2x.webp", true);
                         }
                     }
                 }
@@ -684,7 +1117,7 @@ void EmoteRainService::ensure_caches_loaded(
         }
 
         // 2. BTTV Channel & Shared Emotes
-        if (winhttp_request_simple(L"GET", L"api.betterttv.net", L"/3/cached/users/twitch/" + utf8_to_wide_er(broadcaster_id), L"", "", st, resp)) {
+        if (winhttp_request_simple(L"GET", L"api.betterttv.net", L"/3/cached/users/twitch/" + utf8_to_wide(broadcaster_id), L"", "", st, resp)) {
             mini_json::Value root;
             if (mini_json::parse(resp, root) && root.is_object()) {
                 const char *keys[] = {"channelEmotes", "sharedEmotes"};
@@ -695,7 +1128,7 @@ void EmoteRainService::ensure_caches_loaded(
                             std::string code = e.get_string("code");
                             std::string id   = e.get_string("id");
                             if (!code.empty() && !id.empty()) {
-                                add_emote(code, "https://cdn.betterttv.net/emote/" + id + "/3x.webp", true);
+                                add_emote(code, "https://cdn.betterttv.net/emote/" + id + "/2x.webp", true);
                             }
                         }
                     }
@@ -705,9 +1138,9 @@ void EmoteRainService::ensure_caches_loaded(
 
         // 3. Twitch Channel Emotes (via Helix when connected)
         if (!client_id.empty() && !access_token.empty()) {
-            std::wstring hdr = L"Authorization: Bearer " + utf8_to_wide_er(access_token) +
-                               L"\r\nClient-Id: " + utf8_to_wide_er(client_id);
-            if (winhttp_request_simple(L"GET", L"api.twitch.tv", L"/helix/chat/emotes?broadcaster_id=" + utf8_to_wide_er(broadcaster_id), hdr, "", st, resp)) {
+            std::wstring hdr = L"Authorization: Bearer " + utf8_to_wide(access_token) +
+                               L"\r\nClient-Id: " + utf8_to_wide(client_id);
+            if (winhttp_request_simple(L"GET", L"api.twitch.tv", L"/helix/chat/emotes?broadcaster_id=" + utf8_to_wide(broadcaster_id), hdr, "", st, resp)) {
                 mini_json::Value root;
                 if (mini_json::parse(resp, root) && root.is_object()) {
                     const mini_json::Value *arr = root.get("data");
@@ -716,7 +1149,7 @@ void EmoteRainService::ensure_caches_loaded(
                             std::string name = e.get_string("name");
                             std::string id   = e.get_string("id");
                             if (!name.empty() && !id.empty()) {
-                                add_emote(name, "https://static-cdn.jtvnw.net/emoticons/v2/" + id + "/default/dark/3.0", true);
+                                add_emote(name, "https://static-cdn.jtvnw.net/emoticons/v2/" + id + "/default/dark/2.0", true);
                             }
                         }
                     }
@@ -735,7 +1168,7 @@ void EmoteRainService::ensure_caches_loaded(
                     std::string name = e.get_string("name");
                     std::string id   = e.get_string("id");
                     if (!name.empty() && !id.empty()) {
-                        add_emote(name, "https://cdn.7tv.app/emote/" + id + "/4x.webp", samples.size() < 10);
+                        add_emote(name, "https://cdn.7tv.app/emote/" + id + "/2x.webp", samples.size() < 10);
                     }
                 }
             }
@@ -750,7 +1183,7 @@ void EmoteRainService::ensure_caches_loaded(
                 std::string code = e.get_string("code");
                 std::string id   = e.get_string("id");
                 if (!code.empty() && !id.empty()) {
-                    add_emote(code, "https://cdn.betterttv.net/emote/" + id + "/3x.webp", samples.size() < 15);
+                    add_emote(code, "https://cdn.betterttv.net/emote/" + id + "/2x.webp", samples.size() < 15);
                 }
             }
         }
@@ -758,8 +1191,8 @@ void EmoteRainService::ensure_caches_loaded(
 
     // 6. Twitch Global Emotes (via Helix when connected)
     if (!client_id.empty() && !access_token.empty()) {
-        std::wstring hdr = L"Authorization: Bearer " + utf8_to_wide_er(access_token) +
-                           L"\r\nClient-Id: " + utf8_to_wide_er(client_id);
+        std::wstring hdr = L"Authorization: Bearer " + utf8_to_wide(access_token) +
+                           L"\r\nClient-Id: " + utf8_to_wide(client_id);
         if (winhttp_request_simple(L"GET", L"api.twitch.tv", L"/helix/chat/emotes/global", hdr, "", st, resp)) {
             mini_json::Value root;
             if (mini_json::parse(resp, root) && root.is_object()) {
@@ -769,7 +1202,7 @@ void EmoteRainService::ensure_caches_loaded(
                         std::string name = e.get_string("name");
                         std::string id   = e.get_string("id");
                         if (!name.empty() && !id.empty()) {
-                            add_emote(name, "https://static-cdn.jtvnw.net/emoticons/v2/" + id + "/default/dark/3.0", false);
+                            add_emote(name, "https://static-cdn.jtvnw.net/emoticons/v2/" + id + "/default/dark/2.0", false);
                         }
                     }
                 }
@@ -842,7 +1275,7 @@ bool EmoteRainService::search_7tv_gql_emote(const std::string &token, std::strin
     }
     if (best_id.empty()) return false;
 
-    out_url  = "https://cdn.7tv.app/emote/" + best_id + "/4x.webp";
+    out_url  = "https://cdn.7tv.app/emote/" + best_id + "/2x.webp";
     out_name = best_name;
 
     // Cache the live 7TV hit for instant future redeems

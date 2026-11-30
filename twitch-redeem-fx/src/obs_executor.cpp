@@ -1,6 +1,7 @@
 #include "obs_executor.h"
 #include "emote_rain.h"
 #include "obs_min_api.h"
+#include "win_util.h"
 
 #include <algorithm>
 #include <chrono>
@@ -40,6 +41,9 @@ struct FilterActionTask {
     bool        toggle_mode        = false;
     bool        restart_audio      = false;
     bool        stop_audio_on_off  = false;
+    std::string boss_intro_text;
+    std::string boss_mic_device;
+    std::function<void(bool, const std::string &, const std::string &)> boss_toggle_cb;
     std::function<void(const std::string &)> log_cb;
 };
 
@@ -125,25 +129,34 @@ static bool attach_phonk_filter_to_source(obs_source_t *target, const std::strin
     return true;
 }
 
+static std::string find_bundled_data_file(const char *rel_name) {
+    namespace fs = std::filesystem;
+    fs::path p = get_plugin_data_dir() / utf8_to_wide(rel_name ? rel_name : "");
+    return p.generic_string();
+}
+
+static std::string join_bullet_notes(const std::vector<std::string> &notes) {
+    std::string out;
+    for (size_t i = 0; i < notes.size(); ++i) {
+        if (i > 0) out += "\n";
+        out += "• " + notes[i];
+    }
+    return out;
+}
+
 static std::string pick_random_phonk_audio_file() {
     namespace fs = std::filesystem;
-    const char *dirs[] = {
-        "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/phonk",
-        "Z:/wuh/twitch-redeem-fx/bundle_assets/phonk/sounds"
-    };
+    fs::path d = get_plugin_data_dir() / L"phonk";
     std::vector<std::string> files;
-    for (const char *d : dirs) {
-        std::error_code ec;
-        if (!fs::exists(d, ec)) continue;
+    std::error_code ec;
+    if (fs::exists(d, ec)) {
         for (const auto &entry : fs::directory_iterator(d, ec)) {
             if (!entry.is_regular_file()) continue;
             std::string ext = to_lower_ascii(entry.path().extension().string());
             if (ext == ".ogg" || ext == ".mp3" || ext == ".wav") {
-                std::string p = entry.path().generic_string();
-                files.push_back(p);
+                files.push_back(entry.path().generic_string());
             }
         }
-        if (!files.empty()) break;
     }
     if (files.empty()) return "";
     static thread_local std::mt19937 rng{ std::random_device{}() };
@@ -829,6 +842,14 @@ static void run_filter_task_on_ui(void *param) {
         }
     }
 
+    if (task->toggle_mode && task->is_boss_edit && task->boss_toggle_cb) {
+        if (final_enabled) {
+            task->boss_toggle_cb(true, task->boss_intro_text, task->boss_mic_device);
+        } else {
+            task->boss_toggle_cb(false, "", "");
+        }
+    }
+
     delete task;
 }
 
@@ -1036,6 +1057,7 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
     if (k == EffectKind::EmoteRain) return; // Handled directly by EmoteRainService
     bool is_laser    = (k == EffectKind::LaserEyes);
     bool is_phonk    = (k == EffectKind::PhonkEdit);
+    bool is_boss     = (k == EffectKind::BossEdit);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
     bool is_bounce   = (k == EffectKind::Bounce);
@@ -1066,11 +1088,12 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->target_source      = rule.target_source;
         task->filter_name        = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                                  : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
+                                 : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
                                  : rule.filter_name;
         task->apply_all_scenes   = !is_laser && !is_audio_fx && rule.apply_all_scenes;
         task->audio_source       = rule.audio_source;
-        task->text_source        = (is_laser || is_audio_fx) ? "" : rule.text_source;
-        task->text_value         = (is_laser || is_audio_fx) ? "" : render_text_template(rule, user_name, user_input);
+        task->text_source        = (is_laser || is_audio_fx || is_boss) ? "" : rule.text_source;
+        task->text_value         = (is_laser || is_audio_fx || is_boss) ? "" : render_text_template(rule, user_name, user_input);
         task->is_laser_eyes      = is_laser;
         task->laser_audio_source = rule.laser_audio_source;
         task->laser_full_gain    = rule.laser_full_gain;
@@ -1083,13 +1106,17 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->wobble_chaotic     = rule.wobble_chaotic;
         task->is_octave_pitch    = is_octave;
         task->octave_down        = rule.octave_down;
+        task->is_boss_edit       = is_boss;
+        task->boss_intro_text    = user_input;
+        task->boss_mic_device    = rule.boss_mic_device;
         task->duration_sec       = rule.duration_sec;
         task->toggle_mode        = true;
         task->restart_audio      = !is_laser && !is_audio_fx && !rule.audio_source.empty();
-        task->stop_audio_on_off  = (is_phonk || is_hasan) && !rule.audio_source.empty();
+        task->stop_audio_on_off  = (is_phonk || is_hasan || is_boss) && !rule.audio_source.empty();
         {
             std::lock_guard<std::mutex> lk(mu_);
             task->log_cb = on_log_;
+            if (is_boss) task->boss_toggle_cb = on_boss_state_;
         }
         obs_queue_task(OBS_TASK_UI, run_filter_task_on_ui, task, false);
         return;
@@ -1447,21 +1474,6 @@ static std::string find_default_audio_input_source() {
     return best;
 }
 
-static std::string find_bundled_audio_file() {
-    const char *candidates[] = {
-        "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/w_speed_meme_audio.mp3",
-        "Z:/wuh/w_speed_meme_audio.mp3"
-    };
-    for (const char *c : candidates) {
-        FILE *f = nullptr;
-        if (fopen_s(&f, c, "rb") == 0 && f) {
-            fclose(f);
-            return std::string(c);
-        }
-    }
-    return "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/w_speed_meme_audio.mp3";
-}
-
 int ObsExecutor::ensure_wspeed_on_all_scenes(const std::string &filter_name, const std::string &text_source_name) {
     struct Ctx {
         std::string flt_name;
@@ -1535,7 +1547,7 @@ AutoSetupResult ObsExecutor::generate_wspeed_assets(const std::string &target_so
     // 2. Create or reuse 'W Speed Audio' Media Source
     obs_source_t *audio_src = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!audio_src) {
-        std::string audio_file = find_bundled_audio_file();
+        std::string audio_file = find_bundled_data_file("w_speed_meme_audio.mp3");
         obs_data_t *settings = obs_data_create();
         obs_data_set_bool(settings, "is_local_file", true);
         obs_data_set_string(settings, "local_file", audio_file.c_str());
@@ -1587,10 +1599,7 @@ AutoSetupResult ObsExecutor::generate_wspeed_assets(const std::string &target_so
     if (cur_scene_src) obs_source_release(cur_scene_src);
 
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 
@@ -1644,10 +1653,7 @@ AutoSetupResult ObsExecutor::generate_laser_assets(const std::string &webcam_sou
     obs_source_release(webcam);
 
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 
@@ -1731,7 +1737,7 @@ AutoSetupResult ObsExecutor::generate_phonk_assets(const std::string &target_sou
     if (!audio_src) {
         std::string first_track = pick_random_phonk_audio_file();
         if (first_track.empty()) {
-            first_track = "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/phonk/phonk1.ogg";
+            first_track = find_bundled_data_file("phonk/phonk1.ogg");
         }
         obs_data_t *settings = obs_data_create();
         obs_data_set_bool(settings, "is_local_file", true);
@@ -1784,10 +1790,7 @@ AutoSetupResult ObsExecutor::generate_phonk_assets(const std::string &target_sou
     if (cur_scene_src) obs_source_release(cur_scene_src);
 
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 
@@ -1821,19 +1824,6 @@ AutoSetupResult ObsExecutor::generate_wobble_assets(const std::string &audio_sou
     res.summary = std::string(added ? "• Added '[RedeemFX] Audio Wobble (Pitch LFO)' to '" : "• Updated '[RedeemFX] Audio Wobble (Pitch LFO)' on '")
                 + target_name + "'\n• Settings: " + info_buf;
     return res;
-}
-
-static std::string find_bundled_thunder_audio_file() {
-    namespace fs = std::filesystem;
-    const char *candidates[] = {
-        "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/thunder_aura_audio.mp3",
-        "Z:/wuh/thunder_aura_audio.mp3"
-    };
-    for (const char *c : candidates) {
-        std::error_code ec;
-        if (fs::exists(c, ec)) return std::string(c);
-    }
-    return "C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/thunder_aura_audio.mp3";
 }
 
 AutoSetupResult ObsExecutor::generate_octave_assets(const std::string &audio_source_name, bool octave_down) {
@@ -1889,7 +1879,7 @@ AutoSetupResult ObsExecutor::generate_hasan_assets(const std::string &webcam_sou
     obs_scene_t  *cur_scene     = cur_scene_src ? obs_scene_from_source(cur_scene_src) : nullptr;
     obs_source_t *audio_src     = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!audio_src) {
-        std::string audio_file = find_bundled_thunder_audio_file();
+        std::string audio_file = find_bundled_data_file("thunder_aura_audio.mp3");
         obs_data_t *as = obs_data_create();
         obs_data_set_bool(as, "is_local_file", true);
         obs_data_set_string(as, "local_file", audio_file.c_str());
@@ -1933,10 +1923,7 @@ AutoSetupResult ObsExecutor::generate_hasan_assets(const std::string &webcam_sou
                     + webcam_source_name + "'");
 
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 
@@ -1966,6 +1953,10 @@ AutoSetupResult ObsExecutor::generate_emote_rain_assets(bool all_scenes) {
             obs_data_set_string(s, "url", url.c_str());
             obs_data_set_int(s, "width", 1920);
             obs_data_set_int(s, "height", 1080);
+            obs_data_set_bool(s, "fps_custom", true);
+            obs_data_set_int(s, "fps", 60);
+            obs_data_set_bool(s, "shutdown", false);
+            obs_data_set_bool(s, "restart_when_active", false);
             obs_source_update(browser, s);
             obs_data_release(s);
         }
@@ -2018,16 +2009,6 @@ AutoSetupResult ObsExecutor::generate_emote_rain_assets(bool all_scenes) {
                     ? ("• Added to " + std::to_string(added_scenes) + " scene(s)")
                     : "• Already present in your scene(s)");
     return res;
-}
-
-static std::string find_bundled_data_file(const char *rel_name) {
-    namespace fs = std::filesystem;
-    std::string p1 = std::string("C:/ProgramData/obs-studio/plugins/twitch-redeem-fx/data/") + rel_name;
-    std::string p2 = std::string("Z:/wuh/") + rel_name;
-    std::error_code ec;
-    if (fs::exists(p1, ec)) return p1;
-    if (fs::exists(p2, ec)) return p2;
-    return p1;
 }
 
 AutoSetupResult ObsExecutor::generate_boss_edit_assets(const std::string &target_source_name, bool all_scenes) {
@@ -2124,10 +2105,7 @@ AutoSetupResult ObsExecutor::generate_boss_edit_assets(const std::string &target
 
     if (cur_sc_src) obs_source_release(cur_sc_src);
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 
@@ -2255,10 +2233,7 @@ AutoSetupResult ObsExecutor::generate_musor_drop_assets(bool all_scenes) {
     if (vid) obs_source_release(vid);
 
     res.ok = true;
-    for (size_t i = 0; i < notes.size(); ++i) {
-        if (i > 0) res.summary += "\n";
-        res.summary += "• " + notes[i];
-    }
+    res.summary = join_bullet_notes(notes);
     return res;
 }
 

@@ -1,11 +1,8 @@
 #include "live_captions.h"
 #include "config.h"
 #include "mini_json.h"
+#include "win_util.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <mmsystem.h>
 #include <winhttp.h>
 
@@ -29,26 +26,11 @@ constexpr int CHUNK_MS           = 100;
 constexpr int CHUNK_SAMPLES      = (SAMPLE_RATE * CHUNK_MS) / 1000; // 1600 samples = 100ms
 constexpr int NUM_WAVE_BUFS      = 8;
 
-static std::string wide_to_utf8_wc(const wchar_t *ws) {
-    if (!ws || !ws[0]) return "";
-    int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) return "";
-    std::string out(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), n - 1, nullptr, nullptr);
-    return out;
-}
-
 static fs::path find_whisper_dir() {
-    const wchar_t *candidates[] = {
-        L"C:\\ProgramData\\obs-studio\\plugins\\twitch-redeem-fx\\data\\whisper",
-        L"Z:\\wuh\\twitch-redeem-fx\\bundle_assets\\whisper"
-    };
     std::error_code ec;
-    for (const wchar_t *c : candidates) {
-        fs::path d(c);
-        if (fs::exists(d / L"whisper-server.exe", ec) && fs::exists(d / L"ggml-base.en-q5_1.bin", ec)) {
-            return d;
-        }
+    fs::path d = get_plugin_data_dir() / L"whisper";
+    if (fs::exists(d / L"whisper-server.exe", ec) && fs::exists(d / L"ggml-base.en-q5_1.bin", ec)) {
+        return d;
     }
     return {};
 }
@@ -209,7 +191,7 @@ static UINT resolve_wavein_device_id(const std::string &wanted_name, std::string
     for (UINT i = 0; i < n; ++i) {
         WAVEINCAPSW caps{};
         if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
-            std::string name = wide_to_utf8_wc(caps.szPname);
+            std::string name = wide_cstr_to_utf8(caps.szPname);
             std::string lo   = to_lower_ascii(trim_ascii(name));
             if (lo == want_lo) {
                 out_label = name;
@@ -237,7 +219,7 @@ std::vector<std::string> LiveCaptioner::list_mic_devices() {
     for (UINT i = 0; i < n; ++i) {
         WAVEINCAPSW caps{};
         if (waveInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
-            std::string name = wide_to_utf8_wc(caps.szPname);
+            std::string name = wide_cstr_to_utf8(caps.szPname);
             if (!name.empty()) devices.push_back(std::move(name));
         }
     }

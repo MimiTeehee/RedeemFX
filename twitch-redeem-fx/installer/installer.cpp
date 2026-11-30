@@ -56,9 +56,7 @@ using Gdiplus::Color;
 
 const Color IOS_BG          (255, 0x00, 0x00, 0x00); // systemGroupedBackground
 const Color IOS_CARD        (255, 0x1C, 0x1C, 0x1E); // secondarySystemGroupedBackground
-const Color IOS_CARD_BORDER (  0, 0x00, 0x00, 0x00); // borderless inset card (Apple HIG)
 const Color IOS_FIELD       (255, 0x2C, 0x2C, 0x2E); // tertiarySystemGroupedBackground
-const Color IOS_FIELD_BDR   (  0, 0x00, 0x00, 0x00);
 const Color IOS_LOG_BG      (255, 0x1C, 0x1C, 0x1E);
 const Color IOS_SEP         (255, 0x38, 0x38, 0x3A); // opaque separator
 const Color IOS_TEXT        (255, 0xFF, 0xFF, 0xFF); // label
@@ -668,6 +666,7 @@ static bool run_uninstall(HWND hwnd, const fs::path &obs_dir, std::wstring &fina
     fs::remove(effects_dir / L"face_detection_overdrive_laser_eyes.filter.shadertastic", ec);
     fs::remove(effects_dir / L"phonk_edit.filter.shadertastic", ec);
     fs::remove(effects_dir / L"face_detection_thunder_aura.filter.shadertastic", ec);
+    fs::remove(effects_dir / L"boss_tiktok_edit.filter.shadertastic", ec);
 
     fs::path old_appdata = get_old_appdata_plugin_root();
     if (!old_appdata.empty() && fs::exists(old_appdata, ec)) {
@@ -741,14 +740,14 @@ static void draw_ios_action_btn(const DRAWITEMSTRUCT *dis) {
         g.Clear(IOS_BG);
 
         bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-        Color fill = IOS_FIELD, fill_dn = Color(255, 0x38, 0x38, 0x3E), txt = IOS_TEXT, bdr = IOS_FIELD_BDR;
+        Color fill = IOS_FIELD, fill_dn = Color(255, 0x38, 0x38, 0x3E), txt = IOS_TEXT;
         if (dis->CtlID == IDC_BTN_INSTALL) {
-            fill = IOS_BLUE; fill_dn = IOS_BLUE_DN; txt = IOS_TEXT; bdr = Color(0, 0, 0, 0);
+            fill = IOS_BLUE; fill_dn = IOS_BLUE_DN; txt = IOS_TEXT;
         } else if (dis->CtlID == IDC_BTN_UNINST) {
-            fill = Color(255, 0x2E, 0x1A, 0x1C); fill_dn = Color(255, 0x42, 0x22, 0x24); txt = IOS_RED; bdr = Color(0, 0, 0, 0);
+            fill = Color(255, 0x2E, 0x1A, 0x1C); fill_dn = Color(255, 0x42, 0x22, 0x24); txt = IOS_RED;
         }
 
-        fill_round_rect(g, 0.5f, 0.5f, static_cast<float>(w) - 1.0f, static_cast<float>(h) - 1.0f, 10.0f, pressed ? fill_dn : fill, bdr, bdr.GetA() > 0 ? 1.0f : 0.0f);
+        fill_round_rect(g, 0.5f, 0.5f, static_cast<float>(w) - 1.0f, static_cast<float>(h) - 1.0f, 10.0f, pressed ? fill_dn : fill);
         wchar_t label[128]{};
         GetWindowTextW(dis->hwndItem, label, 128);
         draw_text_gp(g, label, 6.0f, 0.0f, static_cast<float>(w) - 12.0f, static_cast<float>(h), 14.0f, Gdiplus::FontStyleBold, txt, Gdiplus::StringAlignmentCenter);

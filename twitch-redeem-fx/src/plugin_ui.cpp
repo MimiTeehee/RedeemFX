@@ -2,11 +2,8 @@
 #include "live_captions.h"
 #include "obs_executor.h"
 #include "obs_min_api.h"
+#include "win_util.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <objidl.h>
@@ -198,22 +195,6 @@ std::vector<std::string> g_cached_filters;
 // String & GDI+ Helpers
 // -----------------------------------------------------------------------------
 
-static std::wstring to_wide(const std::string &s) {
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
-
-static std::string to_utf8(const std::wstring &w) {
-    if (w.empty()) return "";
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
 static std::string get_ctrl_text(HWND parent, int id) {
     HWND h = GetDlgItem(parent, id);
     if (!h) return "";
@@ -222,13 +203,13 @@ static std::string get_ctrl_text(HWND parent, int id) {
     std::wstring buf(static_cast<size_t>(len + 1), L'\0');
     GetWindowTextW(h, buf.data(), len + 1);
     buf.resize(static_cast<size_t>(len));
-    return to_utf8(buf);
+    return wide_to_utf8(buf);
 }
 
 static void set_ctrl_text(HWND parent, int id, const std::string &s) {
     HWND h = GetDlgItem(parent, id);
     if (!h) return;
-    std::wstring w = to_wide(s);
+    std::wstring w = utf8_to_wide(s);
     SetWindowTextW(h, w.c_str());
 }
 
@@ -376,7 +357,7 @@ static LRESULT CALLBACK picker_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                             fill_round_rect(g, 6.0f, ry + 1.0f, static_cast<float>(w) - 12.0f, static_cast<float>(POPUP_ROW_H) - 2.0f, 7.0f, HIG_BLUE);
                         }
 
-                        std::wstring label = is_none ? L"None" : to_wide(val);
+                        std::wstring label = is_none ? L"None" : utf8_to_wide(val);
                         Color txt_col = hovered ? HIG_LABEL : (is_none ? HIG_SECONDARY_LBL : HIG_LABEL);
                         draw_text_gp(
                             g, label,
@@ -710,7 +691,7 @@ static void refresh_rules_listbox(HWND hwnd) {
     if (!lb) return;
     SendMessageW(lb, LB_RESETCONTENT, 0, 0);
     for (size_t i = 0; i < g_local_cfg.rules.size(); ++i) {
-        std::wstring w = to_wide(g_local_cfg.rules[i].reward_title);
+        std::wstring w = utf8_to_wide(g_local_cfg.rules[i].reward_title);
         SendMessageW(lb, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.c_str()));
     }
     if (g_selected_rule >= 0 && g_selected_rule < static_cast<int>(g_local_cfg.rules.size()) && g_active_page == PAGE_RULE) {
@@ -736,7 +717,7 @@ static void refresh_twitch_rewards_listbox(HWND hwnd) {
         SendMessageW(lb, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"EMPTY"));
     } else {
         for (const auto &rw : rewards) {
-            std::wstring w = to_wide(rw.title);
+            std::wstring w = utf8_to_wide(rw.title);
             SendMessageW(lb, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.c_str()));
         }
         if (prev >= 0 && prev < static_cast<int>(rewards.size())) {
@@ -924,7 +905,7 @@ static void sync_log_and_status(HWND hwnd) {
     }
     HWND hLog = GetDlgItem(hwnd, IDC_LOG_BOX);
     if (hLog) {
-        std::wstring w = to_wide(log_all);
+        std::wstring w = utf8_to_wide(log_all);
         SetWindowTextW(hLog, w.c_str());
         int len = GetWindowTextLengthW(hLog);
         SendMessageW(hLog, EM_SETSEL, len, len);
@@ -978,7 +959,7 @@ static void draw_ios_picker(Gdiplus::Graphics &g, int w, int h, const std::strin
     fill_round_rect(g, 0.0f, 0.0f, fw, fh, 8.5f, pressed ? HIG_TERTIARY_DN : HIG_TERTIARY_BG);
 
     bool empty = val.empty();
-    std::wstring txt = empty ? std::wstring(placeholder) : to_wide(val);
+    std::wstring txt = empty ? std::wstring(placeholder) : utf8_to_wide(val);
     Color tcol = (empty || dimmed) ? HIG_SECONDARY_LBL : HIG_LABEL;
     draw_text_gp(g, txt, 11.0f, 0.0f, fw - 32.0f, fh, 13.5f, Gdiplus::FontStyleRegular, tcol);
     draw_chevron_updown(g, fw - 15.0f, fh * 0.5f, HIG_SECONDARY_LBL);
@@ -1161,7 +1142,7 @@ static void draw_owner_listbox_item(const DRAWITEMSTRUCT *dis) {
                 Gdiplus::SolidBrush dot_br(dot);
                 g.FillEllipse(&dot_br, 10.0f, 15.0f, 7.0f, 7.0f);
 
-                std::wstring title = to_wide(r.reward_title.empty() ? "Untitled" : r.reward_title);
+                std::wstring title = utf8_to_wide(r.reward_title.empty() ? "Untitled" : r.reward_title);
                 draw_text_gp(g, title, 24.0f, 5.0f, static_cast<float>(w) - 32.0f, 21.0f, 14.0f, Gdiplus::FontStyleBold, HIG_LABEL);
 
                 EffectKind k = detect_effect_kind(r);
@@ -1193,7 +1174,7 @@ static void draw_owner_listbox_item(const DRAWITEMSTRUCT *dis) {
                 if (r.bits_amount > 0) {
                     sub = std::to_string(r.bits_amount) + " bits · " + sub;
                 }
-                draw_text_gp(g, to_wide(sub), 24.0f, 25.0f, static_cast<float>(w) - 32.0f, 17.0f, 11.5f, Gdiplus::FontStyleRegular, active_row ? Color(220, 255, 255, 255) : HIG_SECONDARY_LBL);
+                draw_text_gp(g, utf8_to_wide(sub), 24.0f, 25.0f, static_cast<float>(w) - 32.0f, 17.0f, 11.5f, Gdiplus::FontStyleRegular, active_row ? Color(220, 255, 255, 255) : HIG_SECONDARY_LBL);
             }
         } else if (dis->CtlID == IDC_TWITCH_LIST) {
             g.Clear(HIG_SECONDARY_BG);
@@ -1213,13 +1194,13 @@ static void draw_owner_listbox_item(const DRAWITEMSTRUCT *dis) {
                     g.DrawLine(&sep, 16.0f, static_cast<float>(h) - 0.5f, static_cast<float>(w), static_cast<float>(h) - 0.5f);
                 }
 
-                draw_text_gp(g, to_wide(rw.title), 16.0f, 7.0f, static_cast<float>(w) - 110.0f, 22.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                draw_text_gp(g, utf8_to_wide(rw.title), 16.0f, 7.0f, static_cast<float>(w) - 110.0f, 22.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
 
                 std::string meta = std::to_string(rw.cost) + " pts";
                 if (!rw.is_enabled) meta += " · Disabled";
                 else if (rw.is_paused) meta += " · Paused";
                 if (rw.is_user_input_required) meta += " · Text";
-                draw_text_gp(g, to_wide(meta), 16.0f, 28.0f, static_cast<float>(w) - 110.0f, 17.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                draw_text_gp(g, utf8_to_wide(meta), 16.0f, 28.0f, static_cast<float>(w) - 110.0f, 17.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
                 bool mapped = is_reward_mapped_in_rules(rw.title);
                 if (mapped) {
@@ -1289,7 +1270,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
         Color dot_col = conn ? HIG_GREEN : (pending ? HIG_ORANGE : HIG_TERTIARY_LBL);
         Gdiplus::SolidBrush dbr(dot_col);
         g.FillEllipse(&dbr, 18.0f, 54.0f, 7.0f, 7.0f);
-        draw_text_gp(g, to_wide(st_txt), 31.0f, 47.0f, 185.0f, 20.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+        draw_text_gp(g, utf8_to_wide(st_txt), 31.0f, 47.0f, 185.0f, 20.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
         draw_text_gp(g, L"EFFECTS", 16.0f, 84.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
         draw_text_gp(g, L"CHANNEL", 16.0f, 478.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
@@ -1305,7 +1286,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                 if (title_s.empty()) title_s = "Untitled";
 
                 // iOS Large Title header
-                draw_text_gp(g, to_wide(title_s), 260.0f, 18.0f, 440.0f, 32.0f, 24.0f, Gdiplus::FontStyleBold, HIG_LABEL);
+                draw_text_gp(g, utf8_to_wide(title_s), 260.0f, 18.0f, 440.0f, 32.0f, 24.0f, Gdiplus::FontStyleBold, HIG_LABEL);
                 draw_text_gp(g, L"Enabled", 714.0f, 24.0f, 68.0f, 26.0f, 13.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL, Gdiplus::StringAlignmentFar);
 
                 // Section 1: TWITCH
@@ -2113,7 +2094,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     load_rule_into_editor(hwnd, g_selected_rule);
                     ui_post_log("Generated missing OBS assets for '" + r.reward_title + "'.");
                 }
-                std::wstring wmsg = to_wide((res.ok ? "OBS Assets Ready\n\n" : "") + res.summary);
+                std::wstring wmsg = utf8_to_wide((res.ok ? "OBS Assets Ready\n\n" : "") + res.summary);
                 MessageBoxW(hwnd, wmsg.c_str(), L"RedeemFX", MB_OK | (res.ok ? MB_ICONINFORMATION : MB_ICONWARNING));
                 return 0;
             }

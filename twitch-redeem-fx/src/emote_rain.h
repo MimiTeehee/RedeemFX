@@ -47,8 +47,10 @@ public:
         int emote_size_px
     );
 
-    // Exposed for unit testing token extraction & live resolution
+    // Exposed for unit testing token extraction, proxy allowlist & live resolution
     static std::vector<std::string> tokenize_emote_input(const std::string &text);
+    static bool is_allowed_emote_url(const std::string &url);
+    static std::string url_decode(const std::string &s);
     std::vector<std::string> resolve_emote_urls_sync(
         const std::string &viewer_text,
         const std::string &broadcaster_id,
@@ -58,8 +60,14 @@ public:
     );
 
 private:
+    struct ProxyCacheEntry {
+        std::string content_type;
+        std::string body;
+    };
+
     void server_loop();
     void handle_http_client(uintptr_t sock_val);
+    void serve_emote_proxy_async(uintptr_t sock_val, const std::string &target_url);
     void broadcast_sse_json(const std::string &json_payload);
     void broadcast_boss_sse_json(const std::string &json_payload);
     void ensure_caches_loaded(
@@ -71,6 +79,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<int>  active_jobs_{0};
+    bool              wsa_started_{false};
     uintptr_t listen_sock_{static_cast<uintptr_t>(~0ULL)};
     std::thread server_thread_;
 
@@ -80,6 +89,10 @@ private:
     std::mutex sse_mu_;
     std::vector<uintptr_t> sse_clients_;
     std::vector<uintptr_t> boss_sse_clients_;
+
+    std::mutex proxy_mu_;
+    std::unordered_map<std::string, ProxyCacheEntry> proxy_cache_;
+    std::vector<std::string> proxy_order_;
 
     std::mutex cache_mu_;
     bool global_loaded_{false};

@@ -568,7 +568,7 @@ OBS_MODULE_EXPORT const char *obs_module_name(void) {
 }
 
 OBS_MODULE_EXPORT const char *obs_module_description(void) {
-    return "Hot-reloadable Twitch Channel Points FX plugin (W Speed, Laser Eyes, Phonk Edit, Audio Wobble, Octave Pitch, Webcam Bounce, HASAN, Emote Rain).";
+    return "Hot-reloadable Twitch Channel Points & Bits FX suite (W Speed, Laser Eyes, Phonk Edit, Audio Wobble, Octave Pitch, Webcam Bounce, HASAN, Emote Rain, Boss Edit, Musor Drop).";
 }
 
 OBS_MODULE_EXPORT const char *redeemfx_loader_tag(void) {

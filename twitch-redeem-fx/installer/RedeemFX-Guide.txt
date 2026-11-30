@@ -4,15 +4,18 @@
 
 Installed components:
   - Shadertastic 1.3.1
-  - W Speed Slow-Mo, Overdrive Laser Eyes, Phonk Edit & HASAN shaders
+  - W Speed Slow-Mo, Overdrive Laser Eyes, Phonk Edit, HASAN & Boss Edit shaders
   - RedeemFX (hot-reloadable core + Audio Wobble LFO, +1/-1 Octave Pitch,
-    Webcam Bounce & built-in 7TV/BTTV/Twitch Emote Rain overlay server)
-  - W Speed audio clip + HASAN thunder audio clip + 9 Phonk audio tracks
+    Webcam Bounce, Musor Drop, Local OpenAI Whisper Captions &
+    7TV/BTTV/Twitch Emote Rain overlay server)
+  - W Speed, HASAN, Boss Edit (0:16+) & 9 Phonk tracks + Musor Drop clip
   - Google Sans font family (Regular, Bold, Bold Italic)
 
 Live Updates:
   After this initial install, future updates via RedeemFX-Setup.exe
   apply LIVE while OBS Studio is open — no OBS restart required.
+  (Enable Developer Mode in OBS -> Tools -> Shadertastic Settings so
+  updated shaders also auto-reload live on hot-reload.)
 
 ------------------------------------------------------------------------
 1. Setting Up Each Effect

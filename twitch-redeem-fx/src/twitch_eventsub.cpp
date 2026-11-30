@@ -1,23 +1,12 @@
 #include "twitch_eventsub.h"
 #include "mini_json.h"
+#include "win_util.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <winhttp.h>
 
 #include <chrono>
 
 namespace trfx {
-
-static std::wstring utf8_to_wide_es(const std::string &s) {
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
 
 bool parse_eventsub_message(const std::string &json_text, ParsedEventSubMessage &out) {
     out = ParsedEventSubMessage{};
@@ -134,7 +123,7 @@ static bool parse_wss_url(const std::string &url, std::wstring &out_host, INTERN
     } else if (https_url.rfind("ws://", 0) == 0) {
         https_url.replace(0, 5, "http://");
     }
-    std::wstring wurl = utf8_to_wide_es(https_url);
+    std::wstring wurl = utf8_to_wide(https_url);
     URL_COMPONENTS uc{};
     uc.dwStructSize      = sizeof(uc);
     uc.dwHostNameLength  = static_cast<DWORD>(-1);
@@ -300,7 +289,7 @@ void TwitchEventSubClient::run_loop() {
         }
 
         HINTERNET hSession = WinHttpOpen(
-            L"TwitchRedeemFX-OBS/1.0",
+            L"RedeemFX-OBS/1.0",
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME,
             WINHTTP_NO_PROXY_BYPASS,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="TwitchRedeemFX.Setup" type="win32"/>
-  <description>Twitch Redeem FX OBS Studio Plugin Installer</description>
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="RedeemFX.Setup" type="win32"/>
+  <description>RedeemFX Installer</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
