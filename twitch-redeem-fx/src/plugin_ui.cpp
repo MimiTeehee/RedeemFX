@@ -119,6 +119,8 @@ enum ControlIds : int {
     IDC_EDT_RAIN_COUNT   = 1129,
     IDC_EDT_RAIN_SIZE    = 1130,
     IDC_PKR_BOSS_MIC     = 1131,
+    IDC_EDT_PITCH_SEMITONES = 1132,
+    IDC_EDT_BITRATE_KBPS    = 1133,
 
     // Rule Editor bottom bar
     IDC_BTN_SAVE_RULE    = 1117,
@@ -568,6 +570,7 @@ static void update_page_visibility(HWND hwnd) {
     bool is_phonk   = p0 && (kind == EffectKind::PhonkEdit);
     bool is_wobble  = p0 && (kind == EffectKind::AudioWobble);
     bool is_octave  = p0 && (kind == EffectKind::OctavePitch);
+    bool is_lowbr   = p0 && (kind == EffectKind::LowBitrate);
     bool is_bounce  = p0 && (kind == EffectKind::Bounce);
     bool is_hasan   = p0 && (kind == EffectKind::Hasan);
     bool is_rain    = p0 && (kind == EffectKind::EmoteRain);
@@ -626,7 +629,7 @@ static void update_page_visibility(HWND hwnd) {
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 204;
         g_y_card3       = 286;
-    } else if (is_wobble || is_octave || is_bounce) {
+    } else if (is_wobble || is_octave || is_lowbr || is_bounce) {
         // 2-row Card 2: Row 1 Source (Audio or Webcam), Row 2 Trigger
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 211, 424, 32, true);
@@ -662,7 +665,9 @@ static void update_page_visibility(HWND hwnd) {
     place_ctrl(hwnd, IDC_EDT_WOBBLE_RATE,  406, g_y_card3 + 59,   82, 20, is_wobble);
     place_ctrl(hwnd, IDC_EDT_WOBBLE_DEPTH, 728, g_y_card3 + 59,   82, 20, is_wobble);
 
-    place_ctrl(hwnd, IDC_SEG_OCTAVE_DIR,   396, g_y_card3 + 7,   300, 32, is_octave);
+    place_ctrl(hwnd, IDC_SEG_OCTAVE_DIR,      396, g_y_card3 + 7,   260, 32, is_octave);
+    place_ctrl(hwnd, IDC_EDT_PITCH_SEMITONES, 406, g_y_card3 + 59,   82, 20, is_octave);
+    place_ctrl(hwnd, IDC_EDT_BITRATE_KBPS,    406, g_y_card3 + 13,   82, 20, is_lowbr);
 
     place_ctrl(hwnd, IDC_SEG_BOUNCE_STYLE, 396, g_y_card3 + 7,   260, 32, is_bounce);
     place_ctrl(hwnd, IDC_EDT_BOUNCE_SPD,   406, g_y_card3 + 59,   82, 20, is_bounce);
@@ -675,7 +680,7 @@ static void update_page_visibility(HWND hwnd) {
     show_ctrl(hwnd, IDC_BTN_SAVE_RULE,  p0);
     show_ctrl(hwnd, IDC_BTN_TEST_RULE,  p0);
     show_ctrl(hwnd, IDC_BTN_DUP_RULE,   p0);
-    show_ctrl(hwnd, IDC_BTN_GEN_ASSETS, is_scene_fx || is_laser || is_wobble || is_octave || is_bounce || is_hasan || is_rain || is_musor || is_tomato || is_punch);
+    show_ctrl(hwnd, IDC_BTN_GEN_ASSETS, is_scene_fx || is_laser || is_wobble || is_octave || is_lowbr || is_bounce || is_hasan || is_rain || is_musor || is_tomato || is_punch);
     show_ctrl(hwnd, IDC_BTN_DEL_RULE,   p0);
 
     // Page 1: All Rewards
@@ -786,6 +791,19 @@ static void load_rule_into_editor(HWND hwnd, int idx) {
     std::snprintf(depth_buf, sizeof(depth_buf), "%.1f", (std::clamp)(r.wobble_depth >= 0.5 ? r.wobble_depth : 3.5, 0.5, 8.0));
     set_ctrl_text(hwnd, IDC_EDT_WOBBLE_DEPTH, depth_buf);
 
+    char st_buf[32];
+    double st_val = (std::clamp)(r.pitch_semitones >= 0.5 ? r.pitch_semitones : 5.0, 0.5, 12.0);
+    if (std::fabs(st_val - std::round(st_val)) < 0.05) {
+        std::snprintf(st_buf, sizeof(st_buf), "%.0f", std::round(st_val));
+    } else {
+        std::snprintf(st_buf, sizeof(st_buf), "%.1f", st_val);
+    }
+    set_ctrl_text(hwnd, IDC_EDT_PITCH_SEMITONES, st_buf);
+
+    char br_buf[32];
+    std::snprintf(br_buf, sizeof(br_buf), "%.0f", (std::clamp)(r.bitrate_kbps >= 4.0 ? r.bitrate_kbps : 8.0, 4.0, 32.0));
+    set_ctrl_text(hwnd, IDC_EDT_BITRATE_KBPS, br_buf);
+
     char spd_buf[32];
     std::snprintf(spd_buf, sizeof(spd_buf), "%.0f", (std::clamp)(r.bounce_speed, 1.0, 30.0));
     set_ctrl_text(hwnd, IDC_EDT_BOUNCE_SPD, spd_buf);
@@ -854,6 +872,17 @@ static RedeemRule collect_rule_from_editor(HWND hwnd) {
         r.apply_all_scenes    = false;
         r.filter_name         = "[RedeemFX] Octave Pitch Shift";
         r.octave_down         = g_ed_octave_down;
+        double st = std::atof(get_ctrl_text(hwnd, IDC_EDT_PITCH_SEMITONES).c_str());
+        r.pitch_semitones     = (std::clamp)(st >= 0.5 ? st : 5.0, 0.5, 12.0);
+        r.audio_source.clear();
+        r.text_source.clear();
+        r.text_template.clear();
+    } else if (kind == EffectKind::LowBitrate) {
+        r.require_viewer_text = false;
+        r.apply_all_scenes    = false;
+        r.filter_name         = "[RedeemFX] Low Bitrate Mic (8 kbps)";
+        double br = std::atof(get_ctrl_text(hwnd, IDC_EDT_BITRATE_KBPS).c_str());
+        r.bitrate_kbps        = (std::clamp)(br >= 1.0 ? br : 8.0, 4.0, 32.0);
         r.audio_source.clear();
         r.text_source.clear();
         r.text_template.clear();
@@ -1079,7 +1108,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
                 draw_ios_segmented(g, w, h, L"Tape LFO", L"Goofy Exciter", g_ed_wobble_chaotic ? 1 : 0);
                 break;
             case IDC_SEG_OCTAVE_DIR:
-                draw_ios_segmented(g, w, h, L"Pitch Up (+1 Oct)", L"Pitch Down (-1 Oct)", g_ed_octave_down ? 1 : 0);
+                draw_ios_segmented(g, w, h, L"Pitch Up (+)", L"Pitch Down (-)", g_ed_octave_down ? 1 : 0);
                 break;
             case IDC_SEG_BOUNCE_STYLE:
                 draw_ios_segmented(g, w, h, L"DVD Bounce", L"Throw & Bounce", g_ed_bounce_throw ? 1 : 0);
@@ -1090,7 +1119,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
                     ? L"Select webcam..."
                     : (ek == EffectKind::TomatoSplat
                         ? L"Optional webcam (blank = full screen)..."
-                        : ((ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch) ? L"Select audio source..." : L"Select scene or source..."));
+                        : ((ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch || ek == EffectKind::LowBitrate) ? L"Select audio source..." : L"Select scene or source..."));
                 draw_ios_picker(g, w, h, g_ed_source, ph, pressed);
                 break;
             }
@@ -1213,7 +1242,20 @@ static void draw_owner_listbox_item(const DRAWITEMSTRUCT *dis) {
                     std::snprintf(pb, sizeof(pb), " · %.1fHz %s", r.wobble_rate, r.wobble_chaotic ? "Exciter" : "LFO");
                     sub += pb;
                 } else if (k == EffectKind::OctavePitch) {
-                    sub += r.octave_down ? " · -1 Oct" : " · +1 Oct";
+                    double st = (std::clamp)(r.pitch_semitones >= 0.5 ? r.pitch_semitones : 5.0, 0.5, 12.0);
+                    double rnd = std::round(st);
+                    char pb[32];
+                    if (std::fabs(st - rnd) < 0.05) {
+                        std::snprintf(pb, sizeof(pb), " · %s%d st", r.octave_down ? "-" : "+", static_cast<int>(rnd));
+                    } else {
+                        std::snprintf(pb, sizeof(pb), " · %s%.1f st", r.octave_down ? "-" : "+", st);
+                    }
+                    sub += pb;
+                } else if (k == EffectKind::LowBitrate) {
+                    char bb[32];
+                    double br = (std::clamp)(r.bitrate_kbps >= 4.0 ? r.bitrate_kbps : 8.0, 4.0, 32.0);
+                    std::snprintf(bb, sizeof(bb), " · %.0f kbps", br);
+                    sub += bb;
                 } else if (k == EffectKind::Bounce) {
                     sub += r.bounce_throw_mode ? " · Throw" : " · DVD";
                 } else if (k == EffectKind::EmoteRain) {
@@ -1372,7 +1414,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                 bool is_meta     = (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect);
                 const wchar_t *sec2 =
                     (kind == EffectKind::LaserEyes || kind == EffectKind::Bounce || kind == EffectKind::Hasan || kind == EffectKind::FacePunch) ? L"WEBCAM & TIMING" :
-                    ((kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch) ? L"AUDIO & TIMING" :
+                    ((kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch || kind == EffectKind::LowBitrate) ? L"AUDIO & TIMING" :
                     ((kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop || kind == EffectKind::TomatoSplat) ? L"OVERLAY & TIMING" :
                     (is_meta ? L"TIMING" : (is_scene_fx ? L"SCENE & TIMING" : L"TARGET & TIMING"))));
                 draw_text_gp(g, sec2, 274.0f, 184.0f, 260.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
@@ -1397,7 +1439,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
                 } else if (is_meta) {
                     // Single trigger row in Card 2
-                } else if (kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch || kind == EffectKind::Bounce) {
+                } else if (kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch || kind == EffectKind::LowBitrate || kind == EffectKind::Bounce) {
                     const wchar_t *src_lbl = (kind == EffectKind::Bounce) ? L"Webcam" : L"Audio Source";
                     draw_text_gp(g, src_lbl, 276.0f, 204.0f, 112.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
@@ -1469,10 +1511,21 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     paint_input_capsule(g, hwnd, IDC_EDT_WOBBLE_DEPTH, 718, g_y_card3 + 53, 102, 32);
                     draw_text_gp(g, L"Waves pitch up & down with a vintage LFO/exciter to make tracks or voices sound silly.", 274.0f, static_cast<float>(g_y_card3 + 98), 556.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::OctavePitch) {
-                    draw_text_gp(g, L"OCTAVE PITCH SHIFT", 274.0f, static_cast<float>(g_y_card3 - 20), 220.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"PITCH SHIFT", 274.0f, static_cast<float>(g_y_card3 - 20), 220.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 92.0f, 12.0f, HIG_SECONDARY_BG);
+                    draw_text_gp(g, L"Direction", 276.0f, static_cast<float>(g_y_card3),      108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    g.DrawLine(&sep, 276.0f, static_cast<float>(g_y_card3 + 46), 836.0f, static_cast<float>(g_y_card3 + 46));
+                    draw_text_gp(g, L"Semitones", 276.0f, static_cast<float>(g_y_card3 + 46), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    paint_input_capsule(g, hwnd, IDC_EDT_PITCH_SEMITONES, 396, g_y_card3 + 53, 102, 32);
+                    draw_text_gp(g, L"0.5–12.0 st (5 = ±5 semitones, 12 = ±1 octave).", 512.0f, static_cast<float>(g_y_card3 + 46), 310.0f, 46.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Real-time pitch shift (+ or - configurable semitones) for the redeem duration.", 274.0f, static_cast<float>(g_y_card3 + 98), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                } else if (kind == EffectKind::LowBitrate) {
+                    draw_text_gp(g, L"LOW BITRATE MIC (CODEC)", 274.0f, static_cast<float>(g_y_card3 - 20), 260.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 46.0f, 12.0f, HIG_SECONDARY_BG);
-                    draw_text_gp(g, L"Shift", 276.0f, static_cast<float>(g_y_card3), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
-                    draw_text_gp(g, L"Clean +1 octave (chipmunk) or -1 octave (deep) shift for the redeem duration.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Bitrate (kbps)", 276.0f, static_cast<float>(g_y_card3), 112.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    paint_input_capsule(g, hwnd, IDC_EDT_BITRATE_KBPS, 396, g_y_card3 + 7, 102, 32);
+                    draw_text_gp(g, L"4–32 kbps (8 = crunchy compressed potato mic).", 512.0f, static_cast<float>(g_y_card3), 310.0f, 46.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Simulates ultra-low-bitrate mic compression & aliasing. Click Generate Assets to attach.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::Bounce) {
                     draw_text_gp(g, L"WEBCAM BOUNCE", 274.0f, static_cast<float>(g_y_card3 - 20), 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 92.0f, 12.0f, HIG_SECONDARY_BG);
@@ -1626,7 +1679,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 406, 391,  82, 20, IDC_EDT_WOBBLE_RATE,  g_font_edit);
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 728, 391,  82, 20, IDC_EDT_WOBBLE_DEPTH, g_font_edit);
 
-            mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 339, 300, 32, IDC_SEG_OCTAVE_DIR);
+            mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 339, 260, 32, IDC_SEG_OCTAVE_DIR);
+            mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 406, 391,  82, 20, IDC_EDT_PITCH_SEMITONES, g_font_edit);
+            mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 406, 345,  82, 20, IDC_EDT_BITRATE_KBPS,    g_font_edit);
 
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 339, 260, 32, IDC_SEG_BOUNCE_STYLE);
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 406, 391,  82, 20, IDC_EDT_BOUNCE_SPD, g_font_edit);
@@ -1770,8 +1825,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     "Musor Drop",
                     "Emote Rain",
                     "HASAN",
-                    "Pitch Up (+1 Octave)",
-                    "Pitch Down (-1 Octave)",
+                    "8kbps Mic (Low Bitrate)",
+                    "Pitch Up",
+                    "Pitch Down",
                     "Audio Wobble",
                     "Phonk Edit",
                     "Webcam Bounce",
@@ -1829,16 +1885,24 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         r.filter_name       = "[Face Tracking] HASAN (Shadertastic)";
                         r.duration_sec      = 10.0;
                         r.audio_source      = "HASAN Audio";
-                    } else if (picked == "Pitch Up (+1 Octave)") {
+                    } else if (picked == "8kbps Mic (Low Bitrate)") {
+                        r.reward_title      = "8kbps Mic";
+                        r.reward_cost       = 400;
+                        r.filter_name       = "[RedeemFX] Low Bitrate Mic (8 kbps)";
+                        r.duration_sec      = 15.0;
+                        r.bitrate_kbps      = 8.0;
+                    } else if (picked == "Pitch Up") {
                         r.reward_title      = "Pitch Up";
                         r.filter_name       = "[RedeemFX] Octave Pitch Shift";
                         r.duration_sec      = 15.0;
                         r.octave_down       = false;
-                    } else if (picked == "Pitch Down (-1 Octave)") {
+                        r.pitch_semitones   = 5.0;
+                    } else if (picked == "Pitch Down") {
                         r.reward_title      = "Pitch Down";
                         r.filter_name       = "[RedeemFX] Octave Pitch Shift";
                         r.duration_sec      = 15.0;
                         r.octave_down       = true;
+                        r.pitch_semitones   = 5.0;
                     } else if (picked == "Audio Wobble") {
                         r.reward_title      = "Audio Wobble";
                         r.filter_name       = "[RedeemFX] Audio Wobble (Pitch LFO)";
@@ -2003,7 +2067,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDC_PKR_SOURCE) {
                 refresh_obs_caches();
                 EffectKind ek = current_editor_effect_kind();
-                bool pick_audio = (ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch);
+                bool pick_audio = (ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch || ek == EffectKind::LowBitrate);
                 const auto &list = pick_audio ? g_cached_sources.audio_inputs : g_cached_sources.all_sources;
                 show_ios_picker_popup(hwnd, GetDlgItem(hwnd, id), list, g_ed_source, true, [hwnd](const std::string &picked) {
                     g_ed_source = picked;
@@ -2066,6 +2130,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         ObsExecutor::apply_wobble_settings(updated);
                     } else if (k == EffectKind::OctavePitch) {
                         ObsExecutor::apply_octave_settings(updated);
+                    } else if (k == EffectKind::LowBitrate) {
+                        ObsExecutor::apply_low_bitrate_settings(updated);
                     } else if (k == EffectKind::WSpeed && updated.apply_all_scenes) {
                         int added = ObsExecutor::ensure_wspeed_on_all_scenes(updated.filter_name, updated.text_source);
                         if (added > 0) {
@@ -2179,12 +2245,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         r.filter_name = res.wobble_filter_name;
                     }
                 } else if (k == EffectKind::OctavePitch) {
-                    res = ObsExecutor::generate_octave_assets(r.target_source, r.octave_down);
+                    res = ObsExecutor::generate_octave_assets(r.target_source, r.octave_down, r.pitch_semitones);
                     if (res.ok) {
                         if (r.target_source.empty() && !res.detected_mic_name.empty()) {
                             r.target_source = res.detected_mic_name;
                         }
                         r.filter_name = res.octave_filter_name;
+                    }
+                } else if (k == EffectKind::LowBitrate) {
+                    res = ObsExecutor::generate_low_bitrate_assets(r.target_source, r.bitrate_kbps);
+                    if (res.ok) {
+                        if (r.target_source.empty() && !res.detected_mic_name.empty()) {
+                            r.target_source = res.detected_mic_name;
+                        }
+                        r.filter_name = res.lowbitrate_filter_name;
                     }
                 } else if (k == EffectKind::Hasan) {
                     res = ObsExecutor::generate_hasan_assets(r.target_source);

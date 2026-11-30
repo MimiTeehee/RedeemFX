@@ -36,6 +36,9 @@ struct FilterActionTask {
     bool        wobble_chaotic     = false;
     bool        is_octave_pitch    = false;
     bool        octave_down        = false;
+    double      pitch_semitones    = 5.0;
+    bool        is_low_bitrate     = false;
+    double      bitrate_kbps       = 8.0;
     bool        is_boss_edit       = false;
     bool        is_face_punch      = false;
     double      duration_sec       = 3.0;
@@ -289,26 +292,70 @@ static bool attach_wobble_filter_to_source(obs_source_t *target, const std::stri
     return true;
 }
 
-static void apply_octave_settings_to_filter(obs_source_t *flt, bool octave_down) {
+static std::string format_semitones_label(bool octave_down, double semitones) {
+    double st = (std::clamp)(semitones, 0.5, 12.0);
+    double rounded = std::round(st);
+    char buf[32];
+    if (std::fabs(st - rounded) < 0.05) {
+        std::snprintf(buf, sizeof(buf), "%s%d st", octave_down ? "-" : "+", static_cast<int>(rounded));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%s%.1f st", octave_down ? "-" : "+", st);
+    }
+    return std::string(buf);
+}
+
+static void apply_octave_settings_to_filter(obs_source_t *flt, bool octave_down, double semitones) {
     if (!flt) return;
     obs_data_t *settings = obs_source_get_settings(flt);
     if (!settings) return;
     obs_data_set_bool(settings, "octave_down", octave_down);
+    obs_data_set_double(settings, "semitones", (std::clamp)(semitones, 0.5, 12.0));
     obs_source_update(flt, settings);
     obs_data_release(settings);
 }
 
-static bool attach_octave_filter_to_source(obs_source_t *target, const std::string &filter_name, bool octave_down) {
+static bool attach_octave_filter_to_source(obs_source_t *target, const std::string &filter_name, bool octave_down, double semitones) {
     if (!target || filter_name.empty()) return false;
+    double st = (std::clamp)(semitones, 0.5, 12.0);
     obs_source_t *existing = obs_source_get_filter_by_name(target, filter_name.c_str());
     if (existing) {
-        apply_octave_settings_to_filter(existing, octave_down);
+        apply_octave_settings_to_filter(existing, octave_down, st);
         obs_source_release(existing);
         return false;
     }
     obs_data_t *s = obs_data_create();
     obs_data_set_bool(s, "octave_down", octave_down);
+    obs_data_set_double(s, "semitones", st);
     obs_source_t *flt = obs_source_create("redeemfx_octave_filter", filter_name.c_str(), s, nullptr);
+    obs_data_release(s);
+    if (!flt) return false;
+    obs_source_set_enabled(flt, false);
+    obs_source_filter_add(target, flt);
+    obs_source_release(flt);
+    return true;
+}
+
+static void apply_low_bitrate_settings_to_filter(obs_source_t *flt, double bitrate_kbps) {
+    if (!flt) return;
+    obs_data_t *settings = obs_source_get_settings(flt);
+    if (!settings) return;
+    obs_data_set_double(settings, "bitrate_kbps", (std::clamp)(bitrate_kbps, 4.0, 32.0));
+    obs_source_update(flt, settings);
+    obs_data_release(settings);
+}
+
+static bool attach_low_bitrate_filter_to_source(obs_source_t *target, const std::string &filter_name, double bitrate_kbps) {
+    if (!target || filter_name.empty()) return false;
+    double br = (std::clamp)(bitrate_kbps, 4.0, 32.0);
+    obs_source_t *existing = obs_source_get_filter_by_name(target, filter_name.c_str());
+    if (existing) {
+        apply_low_bitrate_settings_to_filter(existing, br);
+        obs_source_release(existing);
+        return false;
+    }
+    obs_data_t *s = obs_data_create();
+    obs_data_set_double(s, "bitrate_kbps", br);
+    obs_source_t *flt = obs_source_create("redeemfx_lowbitrate_filter", filter_name.c_str(), s, nullptr);
     obs_data_release(s);
     if (!flt) return false;
     obs_source_set_enabled(flt, false);
@@ -1303,7 +1350,10 @@ static void run_filter_task_on_ui(void *param) {
                     attach_wobble_filter_to_source(src, task->filter_name, task->wobble_rate, task->wobble_depth, task->wobble_chaotic);
                     flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
                 } else if (task->is_octave_pitch) {
-                    attach_octave_filter_to_source(src, task->filter_name, task->octave_down);
+                    attach_octave_filter_to_source(src, task->filter_name, task->octave_down, task->pitch_semitones);
+                    flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
+                } else if (task->is_low_bitrate) {
+                    attach_low_bitrate_filter_to_source(src, task->filter_name, task->bitrate_kbps);
                     flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
                 } else if (task->is_phonk_edit) {
                     attach_phonk_filter_to_source(src, task->filter_name, task->text_source, task->phonk_mobile_bars, task->duration_sec);
@@ -1327,7 +1377,9 @@ static void run_filter_task_on_ui(void *param) {
                 } else if (task->is_audio_wobble && (task->enable || task->toggle_mode)) {
                     apply_wobble_settings_to_filter(flt, task->wobble_rate, task->wobble_depth, task->wobble_chaotic);
                 } else if (task->is_octave_pitch && (task->enable || task->toggle_mode)) {
-                    apply_octave_settings_to_filter(flt, task->octave_down);
+                    apply_octave_settings_to_filter(flt, task->octave_down, task->pitch_semitones);
+                } else if (task->is_low_bitrate && (task->enable || task->toggle_mode)) {
+                    apply_low_bitrate_settings_to_filter(flt, task->bitrate_kbps);
                 }
                 if (task->toggle_mode) {
                     bool cur = obs_source_enabled(flt);
@@ -1431,6 +1483,10 @@ static std::string make_effect_key(const RedeemRule &rule) {
     }
     if (k == EffectKind::OctavePitch) {
         std::string flt = rule.filter_name.empty() ? "[RedeemFX] Octave Pitch Shift" : rule.filter_name;
+        return to_lower_ascii(rule.target_source) + "::" + to_lower_ascii(flt);
+    }
+    if (k == EffectKind::LowBitrate) {
+        std::string flt = rule.filter_name.empty() ? "[RedeemFX] Low Bitrate Mic (8 kbps)" : rule.filter_name;
         return to_lower_ascii(rule.target_source) + "::" + to_lower_ascii(flt);
     }
     if (k != EffectKind::LaserEyes && rule.apply_all_scenes) {
@@ -1573,7 +1629,8 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
-    bool is_audio_fx = is_wobble || is_octave;
+    bool is_lowbr    = (k == EffectKind::LowBitrate);
+    bool is_audio_fx = is_wobble || is_octave || is_lowbr;
 
     if (is_boss) {
         std::function<void(bool, const std::string &, const std::string &)> bcb;
@@ -1588,6 +1645,7 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     task->target_source      = rule.target_source;
     task->filter_name        = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                              : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
+                             : (is_lowbr  && rule.filter_name.empty()) ? "[RedeemFX] Low Bitrate Mic (8 kbps)"
                              : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
                              : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                              : rule.filter_name;
@@ -1607,6 +1665,9 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     task->wobble_chaotic     = rule.wobble_chaotic;
     task->is_octave_pitch    = is_octave;
     task->octave_down        = rule.octave_down;
+    task->pitch_semitones    = rule.pitch_semitones;
+    task->is_low_bitrate     = is_lowbr;
+    task->bitrate_kbps       = rule.bitrate_kbps;
     task->is_boss_edit       = is_boss;
     task->is_face_punch      = is_punch;
     task->duration_sec       = rule.duration_sec;
@@ -1648,7 +1709,8 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
     bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
-    bool is_audio_fx = is_wobble || is_octave;
+    bool is_lowbr    = (k == EffectKind::LowBitrate);
+    bool is_audio_fx = is_wobble || is_octave || is_lowbr;
 
     if (is_boss) {
         std::function<void(bool, const std::string &, const std::string &)> bcb;
@@ -1663,6 +1725,7 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
     task->target_source     = rule.target_source;
     task->filter_name       = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                             : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
+                            : (is_lowbr  && rule.filter_name.empty()) ? "[RedeemFX] Low Bitrate Mic (8 kbps)"
                             : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
                             : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                             : rule.filter_name;
@@ -1672,6 +1735,7 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
     task->is_phonk_edit     = is_phonk;
     task->is_audio_wobble   = is_wobble;
     task->is_octave_pitch   = is_octave;
+    task->is_low_bitrate    = is_lowbr;
     task->is_boss_edit      = is_boss;
     task->is_face_punch     = is_punch;
     task->enable            = false;
@@ -1712,8 +1776,9 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
     bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
+    bool is_lowbr    = (k == EffectKind::LowBitrate);
     bool is_bounce   = (k == EffectKind::Bounce);
-    bool is_audio_fx = is_wobble || is_octave;
+    bool is_audio_fx = is_wobble || is_octave || is_lowbr;
     std::string key  = make_effect_key(rule);
 
     if (rule.mode == TriggerMode::Toggle) {
@@ -1742,6 +1807,7 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->target_source      = rule.target_source;
         task->filter_name        = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                                  : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
+                                 : (is_lowbr  && rule.filter_name.empty()) ? "[RedeemFX] Low Bitrate Mic (8 kbps)"
                                  : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
                                  : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                                  : rule.filter_name;
@@ -1761,6 +1827,9 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->wobble_chaotic     = rule.wobble_chaotic;
         task->is_octave_pitch    = is_octave;
         task->octave_down        = rule.octave_down;
+        task->pitch_semitones    = rule.pitch_semitones;
+        task->is_low_bitrate     = is_lowbr;
+        task->bitrate_kbps       = rule.bitrate_kbps;
         task->is_boss_edit       = is_boss;
         task->is_face_punch      = is_punch;
         task->boss_intro_text    = user_input;
@@ -2072,6 +2141,8 @@ void ObsExecutor::reset_all_managed_filters_off(const std::vector<RedeemRule> &r
             flt_name = "[RedeemFX] Audio Wobble (Pitch LFO)";
         } else if (k == EffectKind::OctavePitch && flt_name.empty()) {
             flt_name = "[RedeemFX] Octave Pitch Shift";
+        } else if (k == EffectKind::LowBitrate && flt_name.empty()) {
+            flt_name = "[RedeemFX] Low Bitrate Mic (8 kbps)";
         } else if (k == EffectKind::BossEdit && flt_name.empty()) {
             flt_name = "[TikTok] Boss Edit (Shadertastic)";
         } else if (k == EffectKind::FacePunch && flt_name.empty()) {
@@ -2230,7 +2301,21 @@ void ObsExecutor::apply_octave_settings(const RedeemRule &rule) {
     if (!src) return;
     obs_source_t *flt = obs_source_get_filter_by_name(src, flt_name.c_str());
     if (flt) {
-        apply_octave_settings_to_filter(flt, rule.octave_down);
+        apply_octave_settings_to_filter(flt, rule.octave_down, rule.pitch_semitones);
+        obs_source_release(flt);
+    }
+    obs_source_release(src);
+}
+
+void ObsExecutor::apply_low_bitrate_settings(const RedeemRule &rule) {
+    if (detect_effect_kind(rule) != EffectKind::LowBitrate) return;
+    if (rule.target_source.empty()) return;
+    std::string flt_name = rule.filter_name.empty() ? "[RedeemFX] Low Bitrate Mic (8 kbps)" : rule.filter_name;
+    obs_source_t *src = obs_get_source_by_name(rule.target_source.c_str());
+    if (!src) return;
+    obs_source_t *flt = obs_source_get_filter_by_name(src, flt_name.c_str());
+    if (flt) {
+        apply_low_bitrate_settings_to_filter(flt, rule.bitrate_kbps);
         obs_source_release(flt);
     }
     obs_source_release(src);
@@ -2656,7 +2741,7 @@ AutoSetupResult ObsExecutor::generate_wobble_assets(const std::string &audio_sou
     return res;
 }
 
-AutoSetupResult ObsExecutor::generate_octave_assets(const std::string &audio_source_name, bool octave_down) {
+AutoSetupResult ObsExecutor::generate_octave_assets(const std::string &audio_source_name, bool octave_down, double semitones) {
     AutoSetupResult res;
     res.octave_filter_name = "[RedeemFX] Octave Pitch Shift";
     std::string target_name = audio_source_name.empty() ? find_default_audio_input_source() : audio_source_name;
@@ -2675,12 +2760,45 @@ AutoSetupResult ObsExecutor::generate_octave_assets(const std::string &audio_sou
         return res;
     }
 
-    bool added = attach_octave_filter_to_source(src, res.octave_filter_name, octave_down);
+    double st = (std::clamp)(semitones, 0.5, 12.0);
+    bool added = attach_octave_filter_to_source(src, res.octave_filter_name, octave_down, st);
     obs_source_release(src);
 
     res.ok = true;
     res.summary = std::string(added ? "• Added '[RedeemFX] Octave Pitch Shift' to '" : "• Updated '[RedeemFX] Octave Pitch Shift' on '")
-                + target_name + "'\n• Shift: " + (octave_down ? "-1 Octave (-12 st)" : "+1 Octave (+12 st)");
+                + target_name + "'\n• Shift: " + format_semitones_label(octave_down, st);
+    return res;
+}
+
+AutoSetupResult ObsExecutor::generate_low_bitrate_assets(const std::string &audio_source_name, double bitrate_kbps) {
+    AutoSetupResult res;
+    res.lowbitrate_filter_name = "[RedeemFX] Low Bitrate Mic (8 kbps)";
+    std::string target_name = audio_source_name.empty() ? find_default_audio_input_source() : audio_source_name;
+    res.detected_mic_name = target_name;
+
+    if (target_name.empty()) {
+        res.ok = false;
+        res.summary = "Select an Audio Source (e.g. Mic/Aux) above first.";
+        return res;
+    }
+
+    obs_source_t *src = obs_get_source_by_name(target_name.c_str());
+    if (!src) {
+        res.ok = false;
+        res.summary = "Audio source '" + target_name + "' was not found in OBS.";
+        return res;
+    }
+
+    double br = (std::clamp)(bitrate_kbps, 4.0, 32.0);
+    bool added = attach_low_bitrate_filter_to_source(src, res.lowbitrate_filter_name, br);
+    obs_source_release(src);
+
+    char br_buf[32];
+    std::snprintf(br_buf, sizeof(br_buf), "%.0f kbps", br);
+
+    res.ok = true;
+    res.summary = std::string(added ? "• Added '[RedeemFX] Low Bitrate Mic (8 kbps)' to '" : "• Updated '[RedeemFX] Low Bitrate Mic (8 kbps)' on '")
+                + target_name + "'\n• Bitrate: " + br_buf;
     return res;
 }
 

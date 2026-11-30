@@ -289,7 +289,7 @@ static bool is_compatible_hot_reload_loader(const fs::path &loader_dst) {
     std::string data(static_cast<size_t>(sz), '\0');
     in.read(data.data(), static_cast<std::streamsize>(sz));
     if (!in) return false;
-    return bytes_contain_ascii(data, "REDEEMFX_LOADER_ABI_V3");
+    return bytes_contain_ascii(data, "REDEEMFX_LOADER_ABI_V4");
 }
 
 static bool extract_resource_to_file(int res_id, const fs::path &dest, std::wstring &err) {

@@ -25,7 +25,8 @@ enum class EffectKind {
     TomatoSplat  = 11,
     FacePunch    = 12,
     ToggleAll    = 13,
-    RandomEffect = 14
+    RandomEffect = 14,
+    LowBitrate   = 15
 };
 
 struct RedeemRule {
@@ -51,8 +52,11 @@ struct RedeemRule {
     double      wobble_rate         = 3.5;       // LFO speed in Hz (0.5 .. 12.0)
     double      wobble_depth        = 3.5;       // Pitch swing +/- semitones (0.5 .. 8.0)
     bool        wobble_chaotic      = false;     // false = Smooth Tape LFO, true = Goofy Dual-LFO + Vintage Exciter
-    // Octave Pitch Shift (+1 / -1 Octave) specific settings
-    bool        octave_down         = false;     // false = +1 Octave (+12 st), true = -1 Octave (-12 st)
+    // Octave Pitch Shift (+semitones / -semitones) specific settings
+    bool        octave_down         = false;     // false = Pitch Up (+semitones), true = Pitch Down (-semitones)
+    double      pitch_semitones     = 5.0;       // Pitch shift amount in semitones (0.5 .. 12.0)
+    // Low Bitrate Mic (8 kbps) specific settings
+    double      bitrate_kbps        = 8.0;       // Target simulated bitrate in kbps (4.0 .. 32.0)
     // Webcam Bounce (obs-bounce) specific settings
     bool        bounce_throw_mode   = false;     // false = DVD Bounce, true = Throw & Bounce
     double      bounce_speed        = 6.0;       // DVD pixels per 60fps tick (1..30)

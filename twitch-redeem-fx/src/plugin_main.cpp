@@ -119,6 +119,9 @@ static std::string pick_reward_color(const RedeemRule &r) {
     if (lo.find("musor") != std::string::npos) return "#30D158";
     if (lo.find("boss") != std::string::npos || lo.find("sigma") != std::string::npos) return "#FFD60A";
     if (lo.find("emote") != std::string::npos || lo.find("rain") != std::string::npos) return "#BF5AF2";
+    if (lo.find("bitrate") != std::string::npos || lo.find("8kbps") != std::string::npos ||
+        lo.find("8kb/s") != std::string::npos || lo.find("8 kb") != std::string::npos ||
+        lo.find("potato mic") != std::string::npos) return "#FF6B00";
     if (lo.find("pitch up") != std::string::npos || lo.find("pitch down") != std::string::npos || lo.find("octave") != std::string::npos) return "#5E5CE6";
     if (lo.find("wobble") != std::string::npos || lo.find("lfo") != std::string::npos ||
         lo.find("vibrato") != std::string::npos || lo.find("exciter") != std::string::npos ||

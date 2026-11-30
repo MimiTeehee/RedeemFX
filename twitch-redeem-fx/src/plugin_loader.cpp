@@ -206,6 +206,7 @@ constexpr float  OCT_WIN_LEN  = 2048.0f;
 struct OctaveFilterData {
     obs_source_t *context = nullptr;
     std::atomic<bool> octave_down{false};
+    std::atomic<float> semitones{5.0f};
     float  ring[MAX_AV_PLANES][OCT_BUF_SIZE]{};
     size_t write_pos[MAX_AV_PLANES]{};
     float  phase[MAX_AV_PLANES]{};
@@ -217,17 +218,23 @@ static const char *octave_get_name(void *) {
 
 static void octave_defaults(obs_data_t *settings) {
     obs_data_set_default_bool(settings, "octave_down", false);
+    obs_data_set_default_double(settings, "semitones", 5.0);
 }
 
 static obs_properties_t *octave_properties(void *) {
     obs_properties_t *props = obs_properties_create();
-    obs_properties_add_bool(props, "octave_down", "Pitch Down (-1 Octave instead of +1 Octave)");
+    obs_properties_add_bool(props, "octave_down", "Pitch Down (instead of Pitch Up)");
+    obs_properties_add_float_slider(props, "semitones", "Pitch Shift Amount (Semitones)", 0.5, 12.0, 0.5);
     return props;
 }
 
 static void octave_update(void *data, obs_data_t *settings) {
     auto *of = static_cast<OctaveFilterData *>(data);
     of->octave_down.store(obs_data_get_bool(settings, "octave_down"), std::memory_order_relaxed);
+    float st = static_cast<float>(obs_data_get_double(settings, "semitones"));
+    if (st < 0.5f) st = 0.5f;
+    if (st > 12.0f) st = 12.0f;
+    of->semitones.store(st, std::memory_order_relaxed);
 }
 
 static void *octave_create(obs_data_t *settings, obs_source_t *source) {
@@ -261,8 +268,12 @@ static struct obs_audio_data *octave_filter_audio(void *data, struct obs_audio_d
     auto *of = static_cast<OctaveFilterData *>(data);
     if (!of || !audio || audio->frames == 0) return audio;
 
-    // Exact +1 octave (2.0x) or -1 octave (0.5x)
-    float ratio = of->octave_down.load(std::memory_order_relaxed) ? 0.5f : 2.0f;
+    // Configurable pitch shift (+0.5..+12 or -0.5..-12 semitones, default +/-5 st)
+    float st = of->semitones.load(std::memory_order_relaxed);
+    if (st < 0.5f) st = 0.5f;
+    if (st > 12.0f) st = 12.0f;
+    float signed_st = of->octave_down.load(std::memory_order_relaxed) ? -st : st;
+    float ratio = std::exp2(signed_st / 12.0f);
     float dph   = (1.0f - ratio) / OCT_WIN_LEN;
 
     for (size_t ch = 0; ch < MAX_AV_PLANES; ++ch) {
@@ -311,6 +322,132 @@ static void register_octave_filter() {
     info.get_properties = octave_properties;
     info.update         = octave_update;
     info.filter_audio   = octave_filter_audio;
+    obs_register_source_s(&info, sizeof(info));
+}
+
+// -----------------------------------------------------------------------------
+// Native Real-Time OBS 8 kbps / Low-Bitrate Mic Codec Filter ("redeemfx_lowbitrate_filter")
+// Simulates ultra-low-bitrate VoIP/codec speech degradation via pre-bandlimiting,
+// decimation (sample-and-hold), algebraic logarithmic companding + coarse mid-tread
+// quantization, and gentle post-smoothing.
+// -----------------------------------------------------------------------------
+struct LowBitrateFilterData {
+    obs_source_t *context = nullptr;
+    std::atomic<float> bitrate_kbps{8.0f};
+    float pre_lp[MAX_AV_PLANES]{};
+    float post_lp[MAX_AV_PLANES]{};
+    float hp_lp[MAX_AV_PLANES]{};
+    float held[MAX_AV_PLANES]{};
+    int   hold_counter[MAX_AV_PLANES]{};
+};
+
+static const char *lowbitrate_get_name(void *) {
+    return "[RedeemFX] Low Bitrate Mic (8 kbps)";
+}
+
+static void lowbitrate_defaults(obs_data_t *settings) {
+    obs_data_set_default_double(settings, "bitrate_kbps", 8.0);
+}
+
+static obs_properties_t *lowbitrate_properties(void *) {
+    obs_properties_t *props = obs_properties_create();
+    obs_properties_add_float_slider(props, "bitrate_kbps", "Target Bitrate (kbps)", 4.0, 32.0, 1.0);
+    return props;
+}
+
+static void lowbitrate_update(void *data, obs_data_t *settings) {
+    auto *lf = static_cast<LowBitrateFilterData *>(data);
+    float br = static_cast<float>(obs_data_get_double(settings, "bitrate_kbps"));
+    if (br < 4.0f) br = 4.0f;
+    if (br > 32.0f) br = 32.0f;
+    lf->bitrate_kbps.store(br, std::memory_order_relaxed);
+}
+
+static void *lowbitrate_create(obs_data_t *settings, obs_source_t *source) {
+    auto *lf = new LowBitrateFilterData();
+    lf->context = source;
+    lowbitrate_update(lf, settings);
+    return lf;
+}
+
+static void lowbitrate_destroy(void *data) {
+    delete static_cast<LowBitrateFilterData *>(data);
+}
+
+static struct obs_audio_data *lowbitrate_filter_audio(void *data, struct obs_audio_data *audio) {
+    auto *lf = static_cast<LowBitrateFilterData *>(data);
+    if (!lf || !audio || audio->frames == 0) return audio;
+
+    float br = lf->bitrate_kbps.load(std::memory_order_relaxed);
+    if (br < 4.0f) br = 4.0f;
+    if (br > 32.0f) br = 32.0f;
+
+    // Map 4..32 kbps -> ~5.4..23.6 kHz effective sample rate (8 kbps -> 8.0 kHz -> hold 6 @ 48 kHz)
+    float target_sr = 2800.0f + br * 650.0f;
+    int hold_n = static_cast<int>(48000.0f / target_sr + 0.5f);
+    if (hold_n < 2) hold_n = 2;
+    if (hold_n > 12) hold_n = 12;
+
+    float lp_alpha = 0.22f + (br - 4.0f) * (0.58f / 28.0f);
+    if (lp_alpha > 0.90f) lp_alpha = 0.90f;
+    float levels = 6.0f + br * 1.25f;
+    constexpr float kCompand = 10.0f;
+
+    for (size_t ch = 0; ch < MAX_AV_PLANES; ++ch) {
+        if (!audio->data[ch]) continue;
+        float *samples = reinterpret_cast<float *>(audio->data[ch]);
+        float pre  = lf->pre_lp[ch];
+        float post = lf->post_lp[ch];
+        float hplp = lf->hp_lp[ch];
+        float held = lf->held[ch];
+        int   cnt  = lf->hold_counter[ch];
+
+        for (uint32_t i = 0; i < audio->frames; ++i) {
+            float x = samples[i];
+
+            hplp += 0.023f * (x - hplp);
+            float hp = x - hplp;
+            pre += lp_alpha * (hp - pre);
+
+            if (cnt <= 0) {
+                float drv = pre * 1.15f;
+                if (drv > 1.0f) drv = 1.0f;
+                else if (drv < -1.0f) drv = -1.0f;
+
+                float c = (drv * (1.0f + kCompand)) / (1.0f + kCompand * std::fabs(drv));
+                float q = std::round(c * levels) / levels;
+                if (q > 1.0f) q = 1.0f;
+                else if (q < -1.0f) q = -1.0f;
+                held = q / ((1.0f + kCompand) - kCompand * std::fabs(q));
+                cnt = hold_n;
+            }
+            --cnt;
+
+            post += 0.68f * (held - post);
+            samples[i] = post;
+        }
+
+        lf->pre_lp[ch]       = pre;
+        lf->post_lp[ch]      = post;
+        lf->hp_lp[ch]        = hplp;
+        lf->held[ch]         = held;
+        lf->hold_counter[ch] = cnt;
+    }
+    return audio;
+}
+
+static void register_lowbitrate_filter() {
+    obs_source_info info{};
+    info.id             = "redeemfx_lowbitrate_filter";
+    info.type           = OBS_SOURCE_TYPE_FILTER;
+    info.output_flags   = OBS_SOURCE_AUDIO;
+    info.get_name       = lowbitrate_get_name;
+    info.create         = lowbitrate_create;
+    info.destroy        = lowbitrate_destroy;
+    info.get_defaults   = lowbitrate_defaults;
+    info.get_properties = lowbitrate_properties;
+    info.update         = lowbitrate_update;
+    info.filter_audio   = lowbitrate_filter_audio;
     obs_register_source_s(&info, sizeof(info));
 }
 
@@ -568,11 +705,11 @@ OBS_MODULE_EXPORT const char *obs_module_name(void) {
 }
 
 OBS_MODULE_EXPORT const char *obs_module_description(void) {
-    return "Hot-reloadable Twitch Channel Points & Bits FX suite (W Speed, Laser Eyes, Phonk Edit, Audio Wobble, Octave Pitch, Webcam Bounce, HASAN, Emote Rain, Boss Edit, Musor Drop).";
+    return "Hot-reloadable Twitch Channel Points & Bits FX suite (W Speed, Laser Eyes, Phonk Edit, Audio Wobble, Octave Pitch, 8kbps Mic, Webcam Bounce, HASAN, Emote Rain, Boss Edit, Musor Drop).";
 }
 
 OBS_MODULE_EXPORT const char *redeemfx_loader_tag(void) {
-    return "REDEEMFX_LOADER_ABI_V3";
+    return "REDEEMFX_LOADER_ABI_V4";
 }
 
 OBS_MODULE_EXPORT bool obs_module_load(void) {
@@ -582,6 +719,7 @@ OBS_MODULE_EXPORT bool obs_module_load(void) {
 
     register_wobble_filter();
     register_octave_filter();
+    register_lowbitrate_filter();
 
     char *cfg_c = obs_module_get_config_path(g_obs_mod, "config.json");
     if (cfg_c) {

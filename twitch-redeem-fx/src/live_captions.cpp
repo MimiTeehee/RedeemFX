@@ -231,7 +231,9 @@ LiveCaptioner::~LiveCaptioner() {
 }
 
 bool LiveCaptioner::ensure_whisper_server_running(const std::function<void(const std::string &)> &log_fn) {
+    if (stop_requested_.load()) return false;
     std::lock_guard<std::mutex> lk(srv_mu_);
+    if (stop_requested_.load()) return false;
     if (srv_proc_) {
         DWORD code = 0;
         if (GetExitCodeProcess(static_cast<HANDLE>(srv_proc_), &code) && code == STILL_ACTIVE) {
@@ -248,11 +250,14 @@ bool LiveCaptioner::ensure_whisper_server_running(const std::function<void(const
         return false;
     }
 
+    unsigned int hc = std::thread::hardware_concurrency();
+    int whisper_threads = (hc >= 12) ? 3 : 2;
+
     fs::path exe   = wdir / L"whisper-server.exe";
     fs::path model = wdir / L"ggml-base.en-q5_1.bin";
     std::wstring cmd = L"\"" + exe.wstring() + L"\" -m \"" + model.wstring() +
                        L"\" --host 127.0.0.1 --port " + std::to_wstring(WHISPER_PORT) +
-                       L" -t 8 -l en --no-timestamps --beam-size 1 --best-of 1";
+                       L" -t " + std::to_wstring(whisper_threads) + L" -l en --no-timestamps --beam-size 1 --best-of 1";
 
     if (!srv_job_) {
         HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
@@ -270,7 +275,9 @@ bool LiveCaptioner::ensure_whisper_server_running(const std::function<void(const
     si.wShowWindow = SW_HIDE;
 
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, wdir.c_str(), &si, &pi)) {
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                        nullptr, wdir.c_str(), &si, &pi)) {
         if (log_fn) log_fn("Live Captions: Failed starting whisper-server.exe.");
         return false;
     }
@@ -283,12 +290,29 @@ bool LiveCaptioner::ensure_whisper_server_running(const std::function<void(const
 
     if (log_fn) log_fn("Live Captions: Starting local OpenAI Whisper (base.en)...");
 
+    auto kill_locked = [&]() {
+        if (srv_proc_) {
+            TerminateProcess(static_cast<HANDLE>(srv_proc_), 0);
+            WaitForSingleObject(static_cast<HANDLE>(srv_proc_), 1000);
+            CloseHandle(static_cast<HANDLE>(srv_proc_));
+            srv_proc_ = nullptr;
+        }
+    };
+
     // Wait up to 4 seconds for whisper-server.exe to load ggml-base.en (~500ms typical)
     for (int i = 0; i < 40 && !stop_requested_.load(); ++i) {
         if (whisper_ping_localhost()) {
+            if (stop_requested_.load()) {
+                kill_locked();
+                return false;
+            }
             return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (stop_requested_.load()) {
+        kill_locked();
+        return false;
     }
     return whisper_ping_localhost();
 }
@@ -312,6 +336,20 @@ void LiveCaptioner::start(
     std::function<void(const std::string &text, bool is_final)> on_caption,
     std::function<void(const std::string &)> on_log
 ) {
+    if (running_.load() && !stop_requested_.load() && worker_.joinable()) {
+        bool same_mic = false;
+        {
+            std::lock_guard<std::mutex> lk(cb_mu_);
+            same_mic = (mic_device_name_ == mic_device_name);
+            if (same_mic) {
+                on_caption_ = std::move(on_caption);
+                on_log_     = std::move(on_log);
+            }
+        }
+        if (same_mic) {
+            return;
+        }
+    }
     stop();
     {
         std::lock_guard<std::mutex> lk(cb_mu_);
@@ -326,9 +364,11 @@ void LiveCaptioner::start(
 
 void LiveCaptioner::stop() {
     stop_requested_.store(true);
+    stop_whisper_server();
     if (worker_.joinable()) {
         worker_.join();
     }
+    stop_whisper_server();
     running_.store(false);
 }
 
@@ -405,6 +445,7 @@ void LiveCaptioner::worker_loop() {
     int silent_chunks = 0;
     int chunks_since_infer = 0;
     std::string last_emitted;
+    auto last_infer_at = std::chrono::steady_clock::now() - std::chrono::seconds(2);
 
     while (!stop_requested_.load()) {
         WaitForSingleObject(hWaveEvent, 60);
@@ -463,14 +504,17 @@ void LiveCaptioner::worker_loop() {
 
             if (!in_speech) continue;
 
-            // Keep sliding window capped at ~6.0s so continuous rapid talking stays snappy
-            const size_t max_utt = SAMPLE_RATE * 6;
+            // Keep sliding window capped at ~3.5s to bound per-inference Whisper CPU load
+            const size_t max_utt = (SAMPLE_RATE * 35) / 10;
             if (utterance_pcm.size() > max_utt) {
                 utterance_pcm.erase(utterance_pcm.begin(), utterance_pcm.begin() + static_cast<ptrdiff_t>(utterance_pcm.size() - max_utt));
             }
 
-            bool end_of_phrase = (silent_chunks >= 5); // 500ms trailing silence -> finalize phrase
-            bool interim_due   = (chunks_since_infer >= 5 && utterance_pcm.size() >= SAMPLE_RATE / 2); // every ~500ms
+            const auto now = std::chrono::steady_clock::now();
+            const auto since_last_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_infer_at).count();
+
+            bool end_of_phrase = (silent_chunks >= 7); // 700ms trailing silence -> finalize phrase
+            bool interim_due   = (chunks_since_infer >= 13 && utterance_pcm.size() >= 7200 && since_last_ms >= 950); // ~1.3s + 950ms cooldown
 
             if (end_of_phrase || interim_due) {
                 chunks_since_infer = 0;
@@ -482,7 +526,9 @@ void LiveCaptioner::worker_loop() {
                 }
 
                 std::string text;
-                if (whisper_transcribe_pcm(snap, text) && !text.empty()) {
+                bool ok = !stop_requested_.load() && whisper_transcribe_pcm(snap, text);
+                last_infer_at = std::chrono::steady_clock::now();
+                if (ok && !text.empty()) {
                     if (text != last_emitted || end_of_phrase) {
                         last_emitted = text;
                         emit_caption(text, end_of_phrase);

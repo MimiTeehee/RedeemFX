@@ -65,7 +65,7 @@ int main() {
         CHECK(load_config_file(tmp_path, loaded));
         CHECK(loaded.client_id == "abc123client");
         CHECK(loaded.broadcaster_login == "crownie_lol");
-        CHECK(loaded.rules.size() == 15);
+        CHECK(loaded.rules.size() == 16);
         CHECK(loaded.rules[0].reward_title == "W Speed");
         CHECK(loaded.rules[0].bits_amount == 100);
         CHECK(loaded.rules[0].target_source == "Main Scene");
@@ -82,8 +82,10 @@ int main() {
         CHECK(loaded.rules[3].wobble_depth == 3.5);
         CHECK(loaded.rules[4].reward_title == "Pitch Up");
         CHECK(loaded.rules[4].octave_down == false);
+        CHECK(loaded.rules[4].pitch_semitones == 5.0);
         CHECK(loaded.rules[5].reward_title == "Pitch Down");
         CHECK(loaded.rules[5].octave_down == true);
+        CHECK(loaded.rules[5].pitch_semitones == 5.0);
         CHECK(loaded.rules[6].reward_title == "Webcam Bounce");
         CHECK(loaded.rules[6].bounce_speed == 6.0);
         CHECK(loaded.rules[7].reward_title == "HASAN");
@@ -97,6 +99,8 @@ int main() {
         CHECK(loaded.rules[12].duration_sec == 5.4);
         CHECK(loaded.rules[13].reward_title == "All Effects");
         CHECK(loaded.rules[14].reward_title == "Random Effect");
+        CHECK(loaded.rules[15].reward_title == "8kbps Mic");
+        CHECK(loaded.rules[15].bitrate_kbps == 8.0);
         CHECK(detect_effect_kind(loaded.rules[0]) == EffectKind::WSpeed);
         CHECK(detect_effect_kind(loaded.rules[1]) == EffectKind::LaserEyes);
         CHECK(detect_effect_kind(loaded.rules[2]) == EffectKind::PhonkEdit);
@@ -112,6 +116,7 @@ int main() {
         CHECK(detect_effect_kind(loaded.rules[12]) == EffectKind::FacePunch);
         CHECK(detect_effect_kind(loaded.rules[13]) == EffectKind::ToggleAll);
         CHECK(detect_effect_kind(loaded.rules[14]) == EffectKind::RandomEffect);
+        CHECK(detect_effect_kind(loaded.rules[15]) == EffectKind::LowBitrate);
         {
             RedeemRule chaos;
             chaos.reward_title = "Chaos Mode";
@@ -119,6 +124,19 @@ int main() {
             RedeemRule roul;
             roul.reward_title = "Wheel Roulette";
             CHECK(detect_effect_kind(roul) == EffectKind::RandomEffect);
+            RedeemRule lbr;
+            lbr.reward_title = "8kb/s Mic";
+            CHECK(detect_effect_kind(lbr) == EffectKind::LowBitrate);
+        }
+        {
+            PluginConfig custom = make_default_config();
+            custom.rules[4].pitch_semitones = 7.5;
+            custom.rules[15].bitrate_kbps = 6.0;
+            CHECK(save_config_file(tmp_path, custom));
+            PluginConfig custom_loaded;
+            CHECK(load_config_file(tmp_path, custom_loaded));
+            CHECK(custom_loaded.rules[4].pitch_semitones == 7.5);
+            CHECK(custom_loaded.rules[15].bitrate_kbps == 6.0);
         }
         CHECK(!render_text_template(loaded.rules[2], "SpeedFan", "").empty());
 

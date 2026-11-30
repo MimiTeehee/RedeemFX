@@ -50,6 +50,7 @@ struct AutoSetupResult {
     std::string phonk_filter_name;
     std::string wobble_filter_name;
     std::string octave_filter_name;
+    std::string lowbitrate_filter_name;
     std::string hasan_filter_name;
     std::string boss_filter_name;
     std::string punch_filter_name;
@@ -94,6 +95,7 @@ public:
     static void apply_laser_eyes_settings(const RedeemRule &rule);
     static void apply_wobble_settings(const RedeemRule &rule);
     static void apply_octave_settings(const RedeemRule &rule);
+    static void apply_low_bitrate_settings(const RedeemRule &rule);
     static void reset_all_managed_filters_off(const std::vector<RedeemRule> &rules);
     static void silence_all_managed_media_sources(const std::vector<RedeemRule> &rules);
     static int reload_all_shadertastic_filters(const std::function<void(const std::string &)> &log_cb = nullptr);
@@ -104,7 +106,8 @@ public:
     static AutoSetupResult generate_laser_assets(const std::string &webcam_source_name, const std::string &audio_source_name, bool full_gain);
     static AutoSetupResult generate_phonk_assets(const std::string &target_source_name, bool all_scenes, bool mobile_bars, double duration_sec);
     static AutoSetupResult generate_wobble_assets(const std::string &audio_source_name, double rate_hz, double depth_st, bool chaotic);
-    static AutoSetupResult generate_octave_assets(const std::string &audio_source_name, bool octave_down);
+    static AutoSetupResult generate_octave_assets(const std::string &audio_source_name, bool octave_down, double semitones = 5.0);
+    static AutoSetupResult generate_low_bitrate_assets(const std::string &audio_source_name, double bitrate_kbps = 8.0);
     static AutoSetupResult generate_bounce_assets(const std::string &webcam_source_name);
     static AutoSetupResult generate_hasan_assets(const std::string &webcam_source_name);
     static AutoSetupResult generate_emote_rain_assets(bool all_scenes);

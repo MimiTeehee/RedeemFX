@@ -66,6 +66,12 @@ EffectKind detect_effect_kind(const RedeemRule &rule) {
         rew.find("rain") != std::string::npos) {
         return EffectKind::EmoteRain;
     }
+    if (flt.find("lowbitrate") != std::string::npos || flt.find("low bitrate") != std::string::npos ||
+        flt.find("8 kbps") != std::string::npos || rew.find("bitrate") != std::string::npos ||
+        rew.find("8kbps") != std::string::npos || rew.find("8kb/s") != std::string::npos ||
+        rew.find("8 kb") != std::string::npos || rew.find("potato mic") != std::string::npos) {
+        return EffectKind::LowBitrate;
+    }
     if (flt.find("octave") != std::string::npos || rew.find("octave") != std::string::npos ||
         rew.find("pitch up") != std::string::npos || rew.find("pitch down") != std::string::npos) {
         return EffectKind::OctavePitch;
@@ -298,6 +304,7 @@ PluginConfig make_default_config() {
     pitch_up.mode              = TriggerMode::TimedBurst;
     pitch_up.duration_sec      = 15.0;
     pitch_up.octave_down       = false;
+    pitch_up.pitch_semitones   = 5.0;
     cfg.rules.push_back(pitch_up);
 
     RedeemRule pitch_down;
@@ -309,6 +316,7 @@ PluginConfig make_default_config() {
     pitch_down.mode            = TriggerMode::TimedBurst;
     pitch_down.duration_sec    = 15.0;
     pitch_down.octave_down     = true;
+    pitch_down.pitch_semitones = 5.0;
     cfg.rules.push_back(pitch_down);
 
     RedeemRule bounce;
@@ -411,6 +419,17 @@ PluginConfig make_default_config() {
     rand_fx.duration_sec          = 10.0;
     cfg.rules.push_back(rand_fx);
 
+    RedeemRule low_br;
+    low_br.enabled                = true;
+    low_br.reward_title           = "8kbps Mic";
+    low_br.reward_cost            = 400;
+    low_br.target_source          = "";
+    low_br.filter_name            = "[RedeemFX] Low Bitrate Mic (8 kbps)";
+    low_br.mode                   = TriggerMode::TimedBurst;
+    low_br.duration_sec           = 15.0;
+    low_br.bitrate_kbps           = 8.0;
+    cfg.rules.push_back(low_br);
+
     return cfg;
 }
 
@@ -469,6 +488,12 @@ bool load_config_file(const std::string &path, PluginConfig &out) {
             r.wobble_depth        = item.get_number("wobble_depth", 3.5);
             r.wobble_chaotic      = item.get_bool("wobble_chaotic", false);
             r.octave_down         = item.get_bool("octave_down", false);
+            r.pitch_semitones     = item.get_number("pitch_semitones", 5.0);
+            if (r.pitch_semitones < 0.5) r.pitch_semitones = 0.5;
+            if (r.pitch_semitones > 12.0) r.pitch_semitones = 12.0;
+            r.bitrate_kbps        = item.get_number("bitrate_kbps", 8.0);
+            if (r.bitrate_kbps < 4.0) r.bitrate_kbps = 4.0;
+            if (r.bitrate_kbps > 32.0) r.bitrate_kbps = 32.0;
             r.bounce_throw_mode   = item.get_bool("bounce_throw_mode", false);
             r.bounce_speed        = item.get_number("bounce_speed", 6.0);
             r.emote_rain_count    = static_cast<int>(item.get_int("emote_rain_count", 65));
@@ -535,6 +560,8 @@ bool save_config_file(const std::string &path, const PluginConfig &cfg) {
         obj.set("wobble_depth", mini_json::Value::make_number(r.wobble_depth));
         obj.set("wobble_chaotic", mini_json::Value::make_bool(r.wobble_chaotic));
         obj.set("octave_down", mini_json::Value::make_bool(r.octave_down));
+        obj.set("pitch_semitones", mini_json::Value::make_number(r.pitch_semitones));
+        obj.set("bitrate_kbps", mini_json::Value::make_number(r.bitrate_kbps));
         obj.set("bounce_throw_mode", mini_json::Value::make_bool(r.bounce_throw_mode));
         obj.set("bounce_speed", mini_json::Value::make_number(r.bounce_speed));
         obj.set("emote_rain_count", mini_json::Value::make_number(static_cast<double>(r.emote_rain_count)));
