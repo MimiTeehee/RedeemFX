@@ -17,6 +17,12 @@
 #define IDR_VIDEO_MUSOR      117
 #define IDR_WHISPER_RUNTIME  118
 #define IDR_WHISPER_MODEL    119
+#define IDR_AUDIO_NICESHOT   120
+#define IDR_VIDEO_TOMATO     121
+#define IDR_SHADER_PUNCH     122
+#define IDR_VIDEO_PUNCH      123
+#define IDR_AUDIO_PUNCH1     124
+#define IDR_AUDIO_PUNCH2     125
 
 IDR_PLUGIN_DLL       RCDATA "..\\dist\\twitch-redeem-fx\\bin\\64bit\\twitch-redeem-fx.dll"
 IDR_SHADERTASTIC_ZIP RCDATA "..\\bundle_assets\\shadertastic-1.3.1-windows-x64.zip"
@@ -37,3 +43,9 @@ IDR_AUDIO_BOSS       RCDATA "..\\..\\boss_edit_audio.mp3"
 IDR_VIDEO_MUSOR      RCDATA "..\\..\\musor_drop.mp4"
 IDR_WHISPER_RUNTIME  RCDATA "..\\bundle_assets\\whisper_runtime.zip"
 IDR_WHISPER_MODEL    RCDATA "..\\bundle_assets\\whisper\\ggml-base.en-q5_1.bin"
+IDR_AUDIO_NICESHOT   RCDATA "..\\..\\niceshot.wav"
+IDR_VIDEO_TOMATO     RCDATA "..\\..\\tomato_splat.mp4"
+IDR_SHADER_PUNCH     RCDATA "..\\..\\face_detection_face_punch_v3.filter.shadertastic"
+IDR_VIDEO_PUNCH      RCDATA "..\\..\\face_punch.mp4"
+IDR_AUDIO_PUNCH1     RCDATA "..\\..\\punch_sfx_1.wav"
+IDR_AUDIO_PUNCH2     RCDATA "..\\..\\punch_sfx_2.wav"

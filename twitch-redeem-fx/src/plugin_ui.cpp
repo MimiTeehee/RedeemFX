@@ -573,9 +573,14 @@ static void update_page_visibility(HWND hwnd) {
     bool is_rain    = p0 && (kind == EffectKind::EmoteRain);
     bool is_boss    = p0 && (kind == EffectKind::BossEdit);
     bool is_musor   = p0 && (kind == EffectKind::MusorDrop);
+    bool is_tomato  = p0 && (kind == EffectKind::TomatoSplat);
+    bool is_punch   = p0 && (kind == EffectKind::FacePunch);
+    bool is_all_fx  = p0 && (kind == EffectKind::ToggleAll);
+    bool is_rand    = p0 && (kind == EffectKind::RandomEffect);
+    bool is_meta    = is_all_fx || is_rand;
     bool is_scene_fx = is_wspeed || is_phonk || is_boss;
     bool is_generic = p0 && (kind == EffectKind::Generic);
-    bool is_timed   = p0 && (g_ed_mode == TriggerMode::TimedBurst || is_rain || is_musor);
+    bool is_timed   = p0 && (g_ed_mode == TriggerMode::TimedBurst || is_rain || is_musor || is_tomato);
 
     // Card 1: Twitch Trigger (y = 82..174)
     show_ctrl(hwnd, IDC_TOG_ENABLED,     p0);
@@ -600,6 +605,13 @@ static void update_page_visibility(HWND hwnd) {
             g_y_trigger_row = 296;
             g_y_card3       = 378;
         }
+    } else if (is_tomato) {
+        // 3-row Card 2: Row 1 Apply to All Scenes, Row 2 Optional Webcam, Row 3 Duration
+        place_ctrl(hwnd, IDC_TOG_ALL_SCENES, 774, 214, 46, 26, true);
+        place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 257, 424, 32, true);
+        show_ctrl(hwnd, IDC_PKR_FILTER, false);
+        g_y_trigger_row = 296;
+        g_y_card3       = 378;
     } else if (is_rain || is_musor) {
         // 2-row Card 2: Row 1 Apply to All Scenes, Row 2 Duration
         place_ctrl(hwnd, IDC_TOG_ALL_SCENES, 774, 214, 46, 26, true);
@@ -607,6 +619,13 @@ static void update_page_visibility(HWND hwnd) {
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 250;
         g_y_card3       = 332;
+    } else if (is_meta) {
+        // 1-row Card 2: Trigger / Duration only
+        show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
+        show_ctrl(hwnd, IDC_PKR_SOURCE, false);
+        show_ctrl(hwnd, IDC_PKR_FILTER, false);
+        g_y_trigger_row = 204;
+        g_y_card3       = 286;
     } else if (is_wobble || is_octave || is_bounce) {
         // 2-row Card 2: Row 1 Source (Audio or Webcam), Row 2 Trigger
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
@@ -615,7 +634,7 @@ static void update_page_visibility(HWND hwnd) {
         g_y_trigger_row = 250;
         g_y_card3       = 332;
     } else if (p0) {
-        // Laser Eyes, HASAN & Generic: Row 1 Source, Row 2 Filter, Row 3 Trigger
+        // Laser Eyes, HASAN, Face Punch & Generic: Row 1 Source, Row 2 Filter, Row 3 Trigger
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 211, 424, 32, true);
         place_ctrl(hwnd, IDC_PKR_FILTER, 396, 257, 424, 32, true);
@@ -627,14 +646,14 @@ static void update_page_visibility(HWND hwnd) {
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
     }
 
-    place_ctrl(hwnd, IDC_SEG_MODE,     396, g_y_trigger_row + 7,  196, 32, p0 && !is_rain && !is_musor);
-    place_ctrl(hwnd, IDC_EDT_DURATION, (is_rain || is_musor) ? 406 : 728, g_y_trigger_row + 13, 82, 20, is_timed);
+    place_ctrl(hwnd, IDC_SEG_MODE,     396, g_y_trigger_row + 7,  196, 32, p0 && !is_rain && !is_musor && !is_tomato);
+    place_ctrl(hwnd, IDC_EDT_DURATION, (is_rain || is_musor || is_tomato) ? 406 : 728, g_y_trigger_row + 13, 82, 20, is_timed);
 
     // Card 3: Adaptive Effect Settings (starts at g_y_card3)
     place_ctrl(hwnd, IDC_SEG_LASER_GAIN,   396, g_y_card3 + 7,   260, 32, is_laser);
     place_ctrl(hwnd, IDC_PKR_LASER_AUDIO,  396, g_y_card3 + 53,  424, 32, is_laser);
 
-    place_ctrl(hwnd, IDC_PKR_SOUND_CLIP,   396, g_y_card3 + 7,   424, 32, is_scene_fx || is_hasan || is_generic);
+    place_ctrl(hwnd, IDC_PKR_SOUND_CLIP,   396, g_y_card3 + 7,   424, 32, is_scene_fx || is_hasan || is_punch || is_generic);
     place_ctrl(hwnd, IDC_PKR_TEXT_SRC,     396, g_y_card3 + 53,  424, 32, is_wspeed || is_phonk);
     place_ctrl(hwnd, IDC_EDT_TEXT_TMPL,    406, g_y_card3 + 105, 404, 20, is_wspeed || is_phonk);
     place_ctrl(hwnd, IDC_TOG_MOBILE_BARS,  774, g_y_card3 + 148,  46, 26, is_phonk);
@@ -656,7 +675,7 @@ static void update_page_visibility(HWND hwnd) {
     show_ctrl(hwnd, IDC_BTN_SAVE_RULE,  p0);
     show_ctrl(hwnd, IDC_BTN_TEST_RULE,  p0);
     show_ctrl(hwnd, IDC_BTN_DUP_RULE,   p0);
-    show_ctrl(hwnd, IDC_BTN_GEN_ASSETS, is_scene_fx || is_laser || is_wobble || is_octave || is_hasan || is_rain || is_musor);
+    show_ctrl(hwnd, IDC_BTN_GEN_ASSETS, is_scene_fx || is_laser || is_wobble || is_octave || is_bounce || is_hasan || is_rain || is_musor || is_tomato || is_punch);
     show_ctrl(hwnd, IDC_BTN_DEL_RULE,   p0);
 
     // Page 1: All Rewards
@@ -883,6 +902,37 @@ static RedeemRule collect_rule_from_editor(HWND hwnd) {
         r.audio_source.clear();
         r.text_source.clear();
         r.text_template.clear();
+    } else if (kind == EffectKind::TomatoSplat) {
+        r.require_viewer_text = false;
+        r.apply_all_scenes    = g_ed_all_scenes;
+        r.mode                = TriggerMode::TimedBurst;
+        r.filter_name         = "Tomato Splat Video";
+        r.audio_source.clear();
+        r.text_source.clear();
+        r.text_template.clear();
+    } else if (kind == EffectKind::FacePunch) {
+        r.require_viewer_text = false;
+        r.apply_all_scenes    = false;
+        if (r.filter_name.empty()) r.filter_name = "[Face Tracking] Face Punch (Shadertastic)";
+        r.audio_source        = g_ed_sound_clip;
+        r.text_source.clear();
+        r.text_template.clear();
+    } else if (kind == EffectKind::ToggleAll) {
+        r.require_viewer_text = false;
+        r.apply_all_scenes    = false;
+        r.target_source.clear();
+        r.filter_name         = "All Effects";
+        r.audio_source.clear();
+        r.text_source.clear();
+        r.text_template.clear();
+    } else if (kind == EffectKind::RandomEffect) {
+        r.require_viewer_text = false;
+        r.apply_all_scenes    = false;
+        r.target_source.clear();
+        r.filter_name         = "Random Effect";
+        r.audio_source.clear();
+        r.text_source.clear();
+        r.text_template.clear();
     } else {
         r.require_viewer_text = g_ed_req_input;
         r.apply_all_scenes    = false;
@@ -1036,9 +1086,11 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
                 break;
             case IDC_PKR_SOURCE: {
                 EffectKind ek = current_editor_effect_kind();
-                const wchar_t *ph = (ek == EffectKind::LaserEyes || ek == EffectKind::Bounce || ek == EffectKind::Hasan)
+                const wchar_t *ph = (ek == EffectKind::LaserEyes || ek == EffectKind::Bounce || ek == EffectKind::Hasan || ek == EffectKind::FacePunch)
                     ? L"Select webcam..."
-                    : ((ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch) ? L"Select audio source..." : L"Select scene or source...");
+                    : (ek == EffectKind::TomatoSplat
+                        ? L"Optional webcam (blank = full screen)..."
+                        : ((ek == EffectKind::AudioWobble || ek == EffectKind::OctavePitch) ? L"Select audio source..." : L"Select scene or source..."));
                 draw_ios_picker(g, w, h, g_ed_source, ph, pressed);
                 break;
             }
@@ -1170,6 +1222,14 @@ static void draw_owner_listbox_item(const DRAWITEMSTRUCT *dis) {
                     sub = (r.apply_all_scenes ? "All Scenes" : (r.target_source.empty() ? "Not set" : r.target_source)) + std::string(" · Live Captions");
                 } else if (k == EffectKind::MusorDrop) {
                     sub = "Duck Audio · 10% Dim · Green Key";
+                } else if (k == EffectKind::TomatoSplat) {
+                    sub = (r.target_source.empty() ? std::string("Full Screen") : ("On " + r.target_source)) + " · Splat Video";
+                } else if (k == EffectKind::FacePunch) {
+                    sub = (r.target_source.empty() ? std::string("Not set") : r.target_source) + " · Punch Gloves";
+                } else if (k == EffectKind::ToggleAll) {
+                    sub = "All Ready Effects · Simultaneous";
+                } else if (k == EffectKind::RandomEffect) {
+                    sub = "Roulette · Random Active Effect";
                 }
                 if (r.bits_amount > 0) {
                     sub = std::to_string(r.bits_amount) + " bits · " + sub;
@@ -1309,11 +1369,12 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
 
                 // Section 2: Adaptive Target & Timing
                 bool is_scene_fx = (kind == EffectKind::WSpeed || kind == EffectKind::PhonkEdit || kind == EffectKind::BossEdit);
+                bool is_meta     = (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect);
                 const wchar_t *sec2 =
-                    (kind == EffectKind::LaserEyes || kind == EffectKind::Bounce || kind == EffectKind::Hasan) ? L"WEBCAM & TIMING" :
+                    (kind == EffectKind::LaserEyes || kind == EffectKind::Bounce || kind == EffectKind::Hasan || kind == EffectKind::FacePunch) ? L"WEBCAM & TIMING" :
                     ((kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch) ? L"AUDIO & TIMING" :
-                    ((kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop) ? L"OVERLAY & TIMING" :
-                    (is_scene_fx ? L"SCENE & TIMING" : L"TARGET & TIMING")));
+                    ((kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop || kind == EffectKind::TomatoSplat) ? L"OVERLAY & TIMING" :
+                    (is_meta ? L"TIMING" : (is_scene_fx ? L"SCENE & TIMING" : L"TARGET & TIMING"))));
                 draw_text_gp(g, sec2, 274.0f, 184.0f, 260.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
                 int card2_h = (g_y_trigger_row + 46) - 204;
@@ -1326,26 +1387,35 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                         draw_text_gp(g, L"Scene / Source", 276.0f, 250.0f, 112.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                         g.DrawLine(&sep, 276.0f, 296.0f, 836.0f, 296.0f);
                     }
+                } else if (kind == EffectKind::TomatoSplat) {
+                    draw_text_gp(g, L"Add Overlay to All Scenes", 276.0f, 204.0f, 260.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
+                    draw_text_gp(g, L"Target Webcam", 276.0f, 250.0f, 112.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    g.DrawLine(&sep, 276.0f, 296.0f, 836.0f, 296.0f);
                 } else if (kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop) {
                     draw_text_gp(g, L"Add Overlay to All Scenes", 276.0f, 204.0f, 260.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
+                } else if (is_meta) {
+                    // Single trigger row in Card 2
                 } else if (kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch || kind == EffectKind::Bounce) {
                     const wchar_t *src_lbl = (kind == EffectKind::Bounce) ? L"Webcam" : L"Audio Source";
                     draw_text_gp(g, src_lbl, 276.0f, 204.0f, 112.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
                 } else {
-                    draw_text_gp(g, (kind == EffectKind::LaserEyes || kind == EffectKind::Hasan) ? L"Webcam" : L"OBS Source", 276.0f, 204.0f, 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    draw_text_gp(g, (kind == EffectKind::LaserEyes || kind == EffectKind::Hasan || kind == EffectKind::FacePunch) ? L"Webcam" : L"OBS Source", 276.0f, 204.0f, 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     g.DrawLine(&sep, 276.0f, 250.0f, 836.0f, 250.0f);
                     draw_text_gp(g, L"OBS Filter", 276.0f, 250.0f, 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     g.DrawLine(&sep, 276.0f, 296.0f, 836.0f, 296.0f);
                 }
 
-                if (kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop) {
+                if (kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop || kind == EffectKind::TomatoSplat) {
                     draw_text_gp(g, L"Duration (s)", 276.0f, static_cast<float>(g_y_trigger_row), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     paint_input_capsule(g, hwnd, IDC_EDT_DURATION, 396, g_y_trigger_row + 7, 102, 32);
                     const wchar_t *hint = (kind == EffectKind::MusorDrop)
                         ? L"Matches 6.1s green-screen Musor Drop clip."
-                        : L"1920x1080 Browser Source at 127.0.0.1:47891";
+                        : (kind == EffectKind::TomatoSplat
+                            ? L"Matches 7.8s blue-screen tomato throw + splat."
+                            : L"1920x1080 Browser Source at 127.0.0.1:47891");
                     draw_text_gp(g, hint, 512.0f, static_cast<float>(g_y_trigger_row), 312.0f, 46.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else {
                     draw_text_gp(g, L"Trigger", 276.0f, static_cast<float>(g_y_trigger_row), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
@@ -1411,12 +1481,39 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     draw_text_gp(g, L"Speed", 276.0f, static_cast<float>(g_y_card3 + 46), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     paint_input_capsule(g, hwnd, IDC_EDT_BOUNCE_SPD, 396, g_y_card3 + 53, 102, 32);
                     draw_text_gp(g, L"1–30 (DVD bounce speed in 1920x1080 space).", 512.0f, static_cast<float>(g_y_card3 + 46), 310.0f, 46.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
-                    draw_text_gp(g, L"Bounces your webcam in 1920x1080 space and glides back to its exact original spot.", 274.0f, static_cast<float>(g_y_card3 + 98), 556.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Random DVD launch angle; corner hit = 2x duration + Nice Shot WAV. Click Generate Assets for audio.", 274.0f, static_cast<float>(g_y_card3 + 98), 558.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::Hasan) {
                     draw_text_gp(g, L"HASAN", 274.0f, static_cast<float>(g_y_card3 - 20), 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 46.0f, 12.0f, HIG_SECONDARY_BG);
                     draw_text_gp(g, L"Sound Clip", 276.0f, static_cast<float>(g_y_card3), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     draw_text_gp(g, L"High-contrast storm sky + laser eyes + chaotic zoom slams. Audio defaults to -12 dB.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                } else if (kind == EffectKind::FacePunch) {
+                    draw_text_gp(g, L"FACE PUNCH", 274.0f, static_cast<float>(g_y_card3 - 20), 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 46.0f, 12.0f, HIG_SECONDARY_BG);
+                    draw_text_gp(g, L"Sound Clip", 276.0f, static_cast<float>(g_y_card3), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    draw_text_gp(g, L"Punch gloves video plays automatically; Sound Clip is optional. Click Generate Assets first.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                } else if (kind == EffectKind::TomatoSplat) {
+                    draw_text_gp(g, L"Plays blue-screen tomato throw & splat video over your webcam (auto chroma-keyed).", 274.0f, static_cast<float>(g_y_card3 - 14), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Pick your Webcam above to aim at it, or leave blank for full-screen. Click Generate Assets first.", 274.0f, static_cast<float>(g_y_card3 + 6), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                } else if (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect) {
+                    int ready_cnt = 0;
+                    for (const auto &rc : g_local_cfg.rules) {
+                        if (!rc.enabled) continue;
+                        EffectKind rk = detect_effect_kind(rc);
+                        if (rk == EffectKind::ToggleAll || rk == EffectKind::RandomEffect) continue;
+                        if (rk == EffectKind::WSpeed || rk == EffectKind::PhonkEdit || rk == EffectKind::BossEdit ||
+                            rk == EffectKind::EmoteRain || rk == EffectKind::MusorDrop || rk == EffectKind::TomatoSplat) {
+                            if (rc.apply_all_scenes || !rc.target_source.empty()) ++ready_cnt;
+                        } else if (!rc.target_source.empty()) {
+                            ++ready_cnt;
+                        }
+                    }
+                    std::wstring cnt_msg = L"Configured effect pool: " + std::to_wstring(ready_cnt) + L" ready effect(s). Skips unconfigured rules & meta-effects.";
+                    const wchar_t *desc = (kind == EffectKind::ToggleAll)
+                        ? L"Triggers every enabled effect at once (or toggles all ON/OFF together in Toggle mode)."
+                        : L"Randomly rolls one enabled & configured effect on each redeem/cheer (avoids repeats).";
+                    draw_text_gp(g, desc, 274.0f, static_cast<float>(g_y_card3 - 12), 560.0f, 18.0f, 12.5f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    draw_text_gp(g, cnt_msg, 274.0f, static_cast<float>(g_y_card3 + 12), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::EmoteRain) {
                     draw_text_gp(g, L"EMOTE RAIN (TWITCH / BTTV / 7TV)", 274.0f, static_cast<float>(g_y_card3 - 20), 280.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 46.0f, 12.0f, HIG_SECONDARY_BG);
@@ -1665,6 +1762,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             if (id == IDC_BTN_ADD_RULE) {
                 std::vector<std::string> presets = {
+                    "Tomato Splat",
+                    "Face Punch",
+                    "All Effects",
+                    "Random Effect",
                     "Boss Edit",
                     "Musor Drop",
                     "Emote Rain",
@@ -1683,7 +1784,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     r.enabled     = true;
                     r.reward_cost = 500;
                     r.mode        = TriggerMode::TimedBurst;
-                    if (picked == "Boss Edit") {
+                    if (picked == "Tomato Splat") {
+                        r.reward_title        = "Tomato Splat";
+                        r.reward_cost         = 400;
+                        r.apply_all_scenes    = true;
+                        r.filter_name         = "Tomato Splat Video";
+                        r.duration_sec        = 7.8;
+                    } else if (picked == "Face Punch") {
+                        r.reward_title        = "Face Punch";
+                        r.filter_name         = "[Face Tracking] Face Punch (Shadertastic)";
+                        r.duration_sec        = 5.4;
+                        r.audio_source        = "";
+                    } else if (picked == "All Effects") {
+                        r.reward_title        = "All Effects";
+                        r.reward_cost         = 2500;
+                        r.filter_name         = "All Effects";
+                        r.duration_sec        = 10.0;
+                    } else if (picked == "Random Effect") {
+                        r.reward_title        = "Random Effect";
+                        r.filter_name         = "Random Effect";
+                        r.duration_sec        = 10.0;
+                    } else if (picked == "Boss Edit") {
                         r.reward_title        = "Boss Edit";
                         r.apply_all_scenes    = true;
                         r.filter_name         = "[TikTok] Boss Edit (Shadertastic)";
@@ -2087,6 +2208,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (res.ok) {
                         r.filter_name = "Musor Drop Video";
                     }
+                } else if (k == EffectKind::TomatoSplat) {
+                    res = ObsExecutor::generate_tomato_assets(r.apply_all_scenes);
+                    if (res.ok) {
+                        r.filter_name = "Tomato Splat Video";
+                    }
+                } else if (k == EffectKind::FacePunch) {
+                    res = ObsExecutor::generate_face_punch_assets(r.target_source);
+                    if (res.ok) {
+                        r.filter_name  = res.punch_filter_name;
+                        r.audio_source = res.audio_source_name;
+                    }
+                } else if (k == EffectKind::Bounce) {
+                    res = ObsExecutor::generate_bounce_assets(r.target_source);
                 }
                 if (res.ok && g_selected_rule >= 0 && g_selected_rule < static_cast<int>(g_local_cfg.rules.size())) {
                     g_local_cfg.rules[static_cast<size_t>(g_selected_rule)] = r;

@@ -19,9 +19,13 @@ enum class EffectKind {
     Bounce      = 5,
     Hasan       = 6,
     EmoteRain   = 7,
-    BossEdit    = 8,
-    MusorDrop   = 9,
-    Generic     = 10
+    BossEdit     = 8,
+    MusorDrop    = 9,
+    Generic      = 10,
+    TomatoSplat  = 11,
+    FacePunch    = 12,
+    ToggleAll    = 13,
+    RandomEffect = 14
 };
 
 struct RedeemRule {

@@ -1,4 +1,5 @@
 #include "emote_rain.h"
+#include "default_emote_data.h"
 #include "config.h"
 #include "mini_json.h"
 
@@ -109,7 +110,7 @@ static bool winhttp_fetch_url_bytes(const std::string &url, std::string &out_con
 
     HINTERNET hSession = WinHttpOpen(L"RedeemFX/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;
-    WinHttpSetTimeouts(hSession, 5000, 5000, 6000, 8000);
+    WinHttpSetTimeouts(hSession, 5000, 5000, 6000, 12000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), port, 0);
     if (!hConnect) {
@@ -145,7 +146,7 @@ static bool winhttp_fetch_url_bytes(const std::string &url, std::string &out_con
             if (!raw_ct.empty()) ctype = raw_ct;
         }
 
-        const size_t MAX_EMOTE_BYTES = 3 * 1024 * 1024;
+        const size_t MAX_EMOTE_BYTES = 8 * 1024 * 1024;
         DWORD avail = 0;
         while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
             std::string chunk(avail, '\0');
@@ -197,16 +198,45 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
 <canvas id="stage" width="1920" height="1080"></canvas>
 <script>
 (function() {
-  const canvas = document.getElementById('stage');
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const PAGE_VERSION = 4;
+  const MAX_CACHED_SPRITES = 10;
+  const MAX_ATLAS_FRAMES = 24;
+  const ATLAS_COLS = 6;
+  const MAX_CELL_DIM = 96;
+
   const drops = [];
   const spriteCache = new Map();
   const inFlightLoads = new Map();
-  const MAX_CACHED_SPRITES = 12;
-  const MAX_DECODED_FRAMES = 60;
-  const MAX_BITMAP_DIM = 160;
+  let canvas = document.getElementById('stage');
+  let ctx = canvas.getContext('2d', { alpha: true });
   let rafId = 0;
+  let lastTickAt = 0;
   let lastActiveAt = Date.now();
+  let needsCanvasReset = false;
+
+  function onContextLost(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    needsCanvasReset = true;
+  }
+
+  function onContextRestored() {
+    needsCanvasReset = true;
+  }
+
+  function bindCanvasEvents(c) {
+    c.addEventListener('contextlost', onContextLost, false);
+    c.addEventListener('contextrestored', onContextRestored, false);
+  }
+  bindCanvasEvents(canvas);
+
+  function timeoutRace(p, ms) {
+    return Promise.race([
+      p,
+      new Promise(function(_, reject) {
+        setTimeout(function() { reject(new Error('timeout')); }, ms);
+      })
+    ]);
+  }
 
   function isSpriteInUse(url) {
     for (let i = 0; i < drops.length; i++) {
@@ -215,14 +245,35 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     return false;
   }
 
-  function closeSpriteBitmaps(sprite) {
-    if (!sprite || !Array.isArray(sprite.frames)) return;
-    for (let i = 0; i < sprite.frames.length; i++) {
-      try {
-        if (sprite.frames[i].bitmap) sprite.frames[i].bitmap.close();
-      } catch (e) {}
+  function releaseSprite(sprite) {
+    if (!sprite) return;
+    if (sprite.sheet) {
+      sprite.sheet.width = 0;
+      sprite.sheet.height = 0;
+      sprite.sheet = null;
     }
-    sprite.frames = [];
+    sprite.endMs = [];
+  }
+
+  function recreateCanvas() {
+    needsCanvasReset = false;
+    try {
+      const fresh = document.createElement('canvas');
+      fresh.id = 'stage';
+      fresh.width = 1920;
+      fresh.height = 1080;
+      if (canvas && canvas.parentNode) {
+        canvas.parentNode.replaceChild(fresh, canvas);
+      }
+      canvas = fresh;
+      ctx = canvas.getContext('2d', { alpha: true });
+      bindCanvasEvents(canvas);
+    } catch (e) {}
+    drops.length = 0;
+    for (const sp of spriteCache.values()) {
+      releaseSprite(sp);
+    }
+    spriteCache.clear();
   }
 
   function evictOldestUnusedSprite() {
@@ -239,7 +290,7 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
       if (!oldestKey) break;
       const victim = spriteCache.get(oldestKey);
       spriteCache.delete(oldestKey);
-      closeSpriteBitmaps(victim);
+      releaseSprite(victim);
     }
   }
 
@@ -247,7 +298,7 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     if (drops.length > 0 || spriteCache.size === 0) return;
     if (now - lastActiveAt < 15000) return;
     for (const sp of spriteCache.values()) {
-      closeSpriteBitmaps(sp);
+      releaseSprite(sp);
     }
     spriteCache.clear();
   }
@@ -256,80 +307,133 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     if (typeof ImageDecoder !== 'function') return null;
     if (!(await ImageDecoder.isTypeSupported(mime))) return null;
 
-    const decoder = new ImageDecoder({ data: buf, type: mime });
+    const decoder = new ImageDecoder({ data: new Uint8Array(buf), type: mime });
     try {
-      await decoder.tracks.ready;
+      await timeoutRace(Promise.all([decoder.tracks.ready, decoder.completed]), 4000);
       const track = decoder.tracks.selectedTrack;
       const frameCount = Math.max(1, (track && track.frameCount) ? track.frameCount : 1);
-      const step = Math.max(1, Math.ceil(frameCount / MAX_DECODED_FRAMES));
-      const frames = [];
-      let totalMs = 0;
+      const step = Math.max(1, Math.ceil(frameCount / MAX_ATLAS_FRAMES));
+      const plannedFrames = Math.max(1, Math.min(MAX_ATLAS_FRAMES, Math.ceil(frameCount / step)));
+      const cols = Math.min(plannedFrames, ATLAS_COLS);
+      const rows = Math.ceil(plannedFrames / cols);
+
+      let sheet = null;
+      let sheetCtx = null;
+      let cellW = MAX_CELL_DIM;
+      let cellH = MAX_CELL_DIM;
       let baseW = 112;
       let baseH = 112;
+      const endMs = [];
+      let totalMs = 0;
+      let kept = 0;
 
-      for (let idx = 0; idx < frameCount; idx += step) {
-        const decoded = await decoder.decode({ frameIndex: idx });
-        const vf = decoded.image;
+      const isSequentialGif = (mime === 'image/gif' && frameCount <= 96);
+      const inc = isSequentialGif ? 1 : step;
+
+      for (let i = 0; i < frameCount && kept < MAX_ATLAS_FRAMES; i += inc) {
+        let decoded = null;
         try {
-          const srcW = vf.displayWidth || vf.codedWidth || 112;
-          const srcH = vf.displayHeight || vf.codedHeight || 112;
-          if (idx === 0) {
-            baseW = srcW;
-            baseH = srcH;
+          decoded = await timeoutRace(decoder.decode({ frameIndex: i }), 1500);
+        } catch (e) {
+          break;
+        }
+        const vf = decoded && decoded.image ? decoded.image : null;
+        if (!vf) break;
+        try {
+          if (!isSequentialGif || (i % step === 0)) {
+            const srcW = vf.displayWidth || vf.codedWidth || 112;
+            const srcH = vf.displayHeight || vf.codedHeight || 112;
+            if (!sheet) {
+              baseW = srcW;
+              baseH = srcH;
+              const scale = Math.min(1, MAX_CELL_DIM / Math.max(1, srcW, srcH));
+              cellW = Math.max(1, Math.round(srcW * scale));
+              cellH = Math.max(1, Math.round(srcH * scale));
+              sheet = document.createElement('canvas');
+              sheet.width = cols * cellW;
+              sheet.height = rows * cellH;
+              sheetCtx = sheet.getContext('2d', { alpha: true });
+            }
+            const col = kept % cols;
+            const row = Math.floor(kept / cols);
+            sheetCtx.clearRect(col * cellW, row * cellH, cellW, cellH);
+            sheetCtx.drawImage(vf, col * cellW, row * cellH, cellW, cellH);
+            const rawUs = (vf.duration && vf.duration > 0) ? vf.duration : 50000;
+            const durationMs = Math.min(500, Math.max(30, Math.round(rawUs / 1000) * step));
+            totalMs += durationMs;
+            endMs.push(totalMs);
+            kept++;
           }
-          const scale = Math.min(1, MAX_BITMAP_DIM / Math.max(1, srcW, srcH));
-          const rw = Math.max(1, Math.round(srcW * scale));
-          const rh = Math.max(1, Math.round(srcH * scale));
-          const bitmap = await createImageBitmap(vf, {
-            resizeWidth: rw,
-            resizeHeight: rh,
-            resizeQuality: 'medium'
-          });
-          const rawUs = (vf.duration && vf.duration > 0) ? vf.duration : 50000;
-          const durationMs = Math.max(20, Math.round(rawUs / 1000) * step);
-          totalMs += durationMs;
-          frames.push({ bitmap, durationMs, endMs: totalMs });
         } finally {
           vf.close();
         }
+        if ((i & 3) === 3) {
+          await new Promise(function(r) { setTimeout(r, 0); });
+        }
       }
 
-      if (frames.length === 0) return null;
-      return { frames, totalMs: Math.max(20, totalMs), w: baseW, h: baseH, lastUsed: Date.now() };
+      if (!sheet || endMs.length === 0) {
+        if (sheet) {
+          sheet.width = 0;
+          sheet.height = 0;
+        }
+        return null;
+      }
+      return {
+        sheet: sheet,
+        cols: cols,
+        cellW: cellW,
+        cellH: cellH,
+        w: baseW,
+        h: baseH,
+        endMs: endMs,
+        totalMs: Math.max(30, totalMs),
+        lastUsed: Date.now()
+      };
     } finally {
       try { decoder.close(); } catch (e) {}
     }
   }
 
-  async function decodeWithBitmapFallback(buf, mime) {
+  async function decodeWithImgFallback(buf, mime) {
     const blob = new Blob([buf], { type: mime });
-    const rawBmp = await createImageBitmap(blob);
-    const w = rawBmp.width || 112;
-    const h = rawBmp.height || 112;
-    const scale = Math.min(1, MAX_BITMAP_DIM / Math.max(1, w, h));
-    let bitmap = rawBmp;
-    if (scale < 1) {
-      const rw = Math.max(1, Math.round(w * scale));
-      const rh = Math.max(1, Math.round(h * scale));
-      bitmap = await createImageBitmap(rawBmp, {
-        resizeWidth: rw,
-        resizeHeight: rh,
-        resizeQuality: 'medium'
-      });
-      rawBmp.close();
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      await timeoutRace(new Promise(function(resolve, reject) {
+        img.onload = function() { resolve(); };
+        img.onerror = function() { reject(new Error('img load error')); };
+        img.src = objUrl;
+      }), 4000);
+      const w = img.naturalWidth || 112;
+      const h = img.naturalHeight || 112;
+      const scale = Math.min(1, MAX_CELL_DIM / Math.max(1, w, h));
+      const cellW = Math.max(1, Math.round(w * scale));
+      const cellH = Math.max(1, Math.round(h * scale));
+      const sheet = document.createElement('canvas');
+      sheet.width = cellW;
+      sheet.height = cellH;
+      const sheetCtx = sheet.getContext('2d', { alpha: true });
+      sheetCtx.drawImage(img, 0, 0, cellW, cellH);
+      return {
+        sheet: sheet,
+        cols: 1,
+        cellW: cellW,
+        cellH: cellH,
+        w: w,
+        h: h,
+        endMs: [1000],
+        totalMs: 1000,
+        lastUsed: Date.now()
+      };
+    } finally {
+      try { URL.revokeObjectURL(objUrl); } catch (e) {}
     }
-    return {
-      frames: [{ bitmap, durationMs: 1000, endMs: 1000 }],
-      totalMs: 1000,
-      w,
-      h,
-      lastUsed: Date.now()
-    };
   }
 
   async function loadSprite(url) {
     const cached = spriteCache.get(url);
-    if (cached && cached.frames && cached.frames.length > 0) {
+    if (cached && cached.sheet && cached.endMs && cached.endMs.length > 0) {
       cached.lastUsed = Date.now();
       return cached;
     }
@@ -338,7 +442,8 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     }
 
     const job = (async () => {
-      const resp = await fetch('/emote-proxy?u=' + encodeURIComponent(url));
+      const fetchUrl = (url.charAt(0) === '/') ? url : ('/emote-proxy?u=' + encodeURIComponent(url));
+      const resp = await fetch(fetchUrl);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const mime = (resp.headers.get('content-type') || 'image/webp').split(';')[0].trim().toLowerCase();
       const buf = await resp.arrayBuffer();
@@ -350,7 +455,7 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
         sprite = null;
       }
       if (!sprite) {
-        sprite = await decodeWithBitmapFallback(buf, mime);
+        sprite = await decodeWithImgFallback(buf, mime);
       }
 
       evictOldestUnusedSprite();
@@ -367,14 +472,15 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     }
   }
 
-  function pickFrame(sprite, elapsedMs) {
-    const frames = sprite.frames;
-    if (frames.length === 1) return frames[0].bitmap;
+  function pickFrameIndex(sprite, elapsedMs) {
+    if (!sprite || !sprite.sheet || !sprite.endMs || sprite.endMs.length === 0) return -1;
+    const endMs = sprite.endMs;
+    if (endMs.length === 1) return 0;
     const tMod = ((elapsedMs % sprite.totalMs) + sprite.totalMs) % sprite.totalMs;
-    for (let i = 0; i < frames.length; i++) {
-      if (tMod < frames[i].endMs) return frames[i].bitmap;
+    for (let i = 0; i < endMs.length; i++) {
+      if (tMod < endMs[i]) return i;
     }
-    return frames[frames.length - 1].bitmap;
+    return endMs.length - 1;
   }
 
   async function spawnBurst(payload) {
@@ -386,7 +492,7 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
     const spawnSpan = Math.min(durMs * 0.52, 4200);
 
     const uniqueUrls = Array.from(new Set(urls));
-    const settled = await Promise.allSettled(uniqueUrls.map(u => loadSprite(u)));
+    const settled = await Promise.allSettled(uniqueUrls.map(function(u) { return loadSprite(u); }));
     const ready = [];
     for (let i = 0; i < uniqueUrls.length; i++) {
       if (settled[i].status === 'fulfilled' && settled[i].value) {
@@ -423,21 +529,27 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
       const delay = Math.random() * spawnSpan;
       const startAt = now + delay;
       const killAt = startAt + 6500;
-      const animEpoch = now + Math.random() * 1500;
+      const animEpoch = now + (i % 6) * 140;
 
       drops.push({
         url: picked.url,
-        sprite,
-        startAt, killAt, animEpoch,
-        x0, y0, vy0, grav,
-        swayAmp, swayFreq, swayPhase,
-        rot0, rotSpd,
-        sz, dw, dh
+        sprite: sprite,
+        startAt: startAt, killAt: killAt, animEpoch: animEpoch,
+        x0: x0, y0: y0, vy0: vy0, grav: grav,
+        swayAmp: swayAmp, swayFreq: swayFreq, swayPhase: swayPhase,
+        rot0: rot0, rotSpd: rotSpd,
+        sz: sz, dw: dw, dh: dh
       });
     }
 
+    if (lastTickAt === 0 || now - lastTickAt > 120) {
+      if (rafId) {
+        try { cancelAnimationFrame(rafId); } catch (e) {}
+        rafId = 0;
+      }
+    }
     if (!rafId) {
-      rafId = requestAnimationFrame(tick);
+      rafId = requestAnimationFrame(rafTick);
     }
   }
 
@@ -447,74 +559,114 @@ static const char *kOverlayHtml = R"HTML(<!DOCTYPE html>
         drops.splice(i, 1);
       }
     }
-    if (drops.length === 0) {
+    if (drops.length === 0 && ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, 1920, 1080);
       releaseIdleSprites(now);
     }
   }
 
-  function tick() {
-    rafId = 0;
-    try {
-      const now = Date.now();
-      ctx.clearRect(0, 0, 1920, 1080);
+  function renderFrame() {
+    if (needsCanvasReset || !ctx || (ctx.isContextLost && ctx.isContextLost())) {
+      recreateCanvas();
+      return;
+    }
+    const now = Date.now();
+    lastTickAt = now;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, 1920, 1080);
 
-      for (let i = drops.length - 1; i >= 0; i--) {
-        const d = drops[i];
-        if (now >= d.killAt) {
-          drops.splice(i, 1);
-          continue;
-        }
-        if (now < d.startAt) continue;
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const d = drops[i];
+      if (now >= d.killAt) {
+        drops.splice(i, 1);
+        continue;
+      }
+      if (now < d.startAt) continue;
 
-        const age = (now - d.startAt) / 1000;
-        const y = d.y0 + d.vy0 * age + 0.5 * d.grav * age * age;
-        if (y > 1140 + d.dh) {
-          drops.splice(i, 1);
-          continue;
-        }
-
-        const x = d.x0 + Math.sin(age * d.swayFreq + d.swayPhase) * d.swayAmp;
-        const rotRad = (d.rot0 + d.rotSpd * age) * (Math.PI / 180);
-
-        let alpha = 1.0;
-        if (age < 0.16) alpha = age / 0.16;
-        if (y > 960) alpha = Math.max(0, 1.0 - (y - 960) / 160);
-        if (alpha <= 0.002) continue;
-
-        const bmp = pickFrame(d.sprite, now - d.animEpoch);
-        if (!bmp) continue;
-
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(x + d.dw * 0.5, y + d.dh * 0.5);
-        ctx.rotate(rotRad);
-        ctx.drawImage(bmp, -d.dw * 0.5, -d.dh * 0.5, d.dw, d.dh);
-        ctx.restore();
+      const age = (now - d.startAt) / 1000;
+      const y = d.y0 + d.vy0 * age + 0.5 * d.grav * age * age;
+      if (y > 1140 + d.dh) {
+        drops.splice(i, 1);
+        continue;
       }
 
-      if (drops.length > 0) {
-        lastActiveAt = now;
-      } else {
-        ctx.clearRect(0, 0, 1920, 1080);
-      }
-    } catch (e) {}
+      const x = d.x0 + Math.sin(age * d.swayFreq + d.swayPhase) * d.swayAmp;
+      const rotRad = (d.rot0 + d.rotSpd * age) * (Math.PI / 180);
+
+      let alpha = 1.0;
+      if (age < 0.16) alpha = age / 0.16;
+      if (y > 960) alpha = Math.max(0, 1.0 - (y - 960) / 160);
+      if (alpha <= 0.002) continue;
+
+      const fidx = pickFrameIndex(d.sprite, now - d.animEpoch);
+      if (fidx < 0 || !d.sprite.sheet) continue;
+
+      const sp = d.sprite;
+      const sx = (fidx % sp.cols) * sp.cellW;
+      const sy = Math.floor(fidx / sp.cols) * sp.cellH;
+      const cs = Math.cos(rotRad);
+      const sn = Math.sin(rotRad);
+
+      ctx.globalAlpha = alpha;
+      ctx.setTransform(cs, sn, -sn, cs, x + d.dw * 0.5, y + d.dh * 0.5);
+      ctx.drawImage(sp.sheet, sx, sy, sp.cellW, sp.cellH, -d.dw * 0.5, -d.dh * 0.5, d.dw, d.dh);
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
 
     if (drops.length > 0) {
-      rafId = requestAnimationFrame(tick);
+      lastActiveAt = now;
+    } else {
+      ctx.clearRect(0, 0, 1920, 1080);
     }
   }
 
-  // Watchdog sweeps expired drops and frees decoded sprite bitmaps when idle
+  function rafTick() {
+    rafId = 0;
+    try {
+      renderFrame();
+    } catch (e) {}
+
+    if (drops.length > 0) {
+      rafId = requestAnimationFrame(rafTick);
+    }
+  }
+
+  // Watchdog recovers dropped rAF callbacks, lost Canvas2D contexts, and frees idle sheets
   setInterval(function() {
-    sweepExpired(Date.now());
-  }, 500);
+    const now = Date.now();
+    if (needsCanvasReset || !ctx || (ctx.isContextLost && ctx.isContextLost())) {
+      recreateCanvas();
+      return;
+    }
+    sweepExpired(now);
+    if (drops.length > 0 && now - lastTickAt > 120) {
+      if (rafId) {
+        try { cancelAnimationFrame(rafId); } catch (e) {}
+        rafId = 0;
+      }
+      try { renderFrame(); } catch (e) {}
+      if (drops.length > 0 && !rafId) {
+        rafId = requestAnimationFrame(rafTick);
+      }
+    }
+  }, 50);
 
   function connect() {
     const es = new EventSource('/events');
     es.onmessage = function(ev) {
       try {
         const data = JSON.parse(ev.data);
+        if (data && data.type === 'hello') {
+          if (data.v && data.v !== PAGE_VERSION) {
+            location.reload();
+          }
+          return;
+        }
         spawnBurst(data);
       } catch (e) {}
     };
@@ -617,7 +769,12 @@ static const char *kBossOverlayHtml = R"HTML(<!DOCTYPE html>
       return;
     }
     const raw = (payload.text || '').trim();
-    if (!raw) return;
+    if (!raw) {
+      wrap.classList.remove('visible');
+      line.innerHTML = '';
+      lastWordKey = '';
+      return;
+    }
     const allWords = raw.split(/\s+/).filter(Boolean);
     // CapCut viral style: show the latest 4 words max so text stays huge and punchy!
     const words = allWords.slice(-4);
@@ -689,7 +846,7 @@ void EmoteRainService::push_boss_caption(const std::string &text, bool is_final,
     broadcast_boss_sse_json(mini_json::dump(obj, false));
 }
 
-void EmoteRainService::start(std::function<void(const std::string &)> log_cb) {
+void EmoteRainService::start(std::function<void(const std::string &)> log_cb, int port) {
     stop();
     {
         std::lock_guard<std::mutex> lk(log_mu_);
@@ -701,6 +858,7 @@ void EmoteRainService::start(std::function<void(const std::string &)> log_cb) {
 
     SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (ls == INVALID_SOCKET) {
+        bound_port_.store(0);
         if (wsa_started_) {
             WSACleanup();
             wsa_started_ = false;
@@ -713,17 +871,26 @@ void EmoteRainService::start(std::function<void(const std::string &)> log_cb) {
 
     sockaddr_in addr{};
     addr.sin_family      = AF_INET;
-    addr.sin_port        = htons(static_cast<u_short>(EMOTE_RAIN_PORT));
+    addr.sin_port        = htons(static_cast<u_short>(port));
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
     if (bind(ls, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
         listen(ls, 16) != 0) {
+        bound_port_.store(0);
         closesocket(ls);
         if (wsa_started_) {
             WSACleanup();
             wsa_started_ = false;
         }
         return;
+    }
+
+    sockaddr_in bound_addr{};
+    int bound_len = static_cast<int>(sizeof(bound_addr));
+    if (getsockname(ls, reinterpret_cast<sockaddr *>(&bound_addr), &bound_len) == 0) {
+        bound_port_.store(static_cast<int>(ntohs(bound_addr.sin_port)));
+    } else {
+        bound_port_.store(port);
     }
 
     listen_sock_ = static_cast<uintptr_t>(ls);
@@ -760,6 +927,7 @@ void EmoteRainService::stop() {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
+    bound_port_.store(0);
     if (wsa_started_) {
         WSACleanup();
         wsa_started_ = false;
@@ -955,13 +1123,19 @@ void EmoteRainService::handle_http_client(uintptr_t sock_val) {
     if (method == "GET" && (target == "/events" || target.rfind("/events?", 0) == 0 ||
                             target == "/boss-events" || target.rfind("/boss-events?", 0) == 0)) {
         bool is_boss = (target.rfind("/boss-events", 0) == 0);
-        const char *hdr =
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/event-stream\r\n"
-            "Cache-Control: no-cache\r\n"
-            "Connection: keep-alive\r\n"
-            "Access-Control-Allow-Origin: *\r\n\r\n"
-            ": connected\n\n";
+        const char *hdr = is_boss
+            ? "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/event-stream\r\n"
+              "Cache-Control: no-cache\r\n"
+              "Connection: keep-alive\r\n"
+              "Access-Control-Allow-Origin: *\r\n\r\n"
+              ": connected\n\n"
+            : "HTTP/1.1 200 OK\r\n"
+              "Content-Type: text/event-stream\r\n"
+              "Cache-Control: no-cache\r\n"
+              "Connection: keep-alive\r\n"
+              "Access-Control-Allow-Origin: *\r\n\r\n"
+              ": connected\ndata: {\"type\":\"hello\",\"v\":4}\n\n";
         if (send_all(cs, hdr, std::strlen(hdr))) {
             std::lock_guard<std::mutex> lk(sse_mu_);
             if (is_boss) boss_sse_clients_.push_back(sock_val);
@@ -993,6 +1167,16 @@ void EmoteRainService::handle_http_client(uintptr_t sock_val) {
             return;
         }
         serve_emote_proxy_async(sock_val, decoded);
+        return;
+    }
+
+    if (method == "GET" && (target == "/default-emote.png" || target.rfind("/default-emote.png?", 0) == 0)) {
+        send_proxy_bytes(
+            cs,
+            "image/png",
+            std::string(reinterpret_cast<const char *>(kDefaultEmotePng), sizeof(kDefaultEmotePng))
+        );
+        closesocket(cs);
         return;
     }
 
@@ -1294,6 +1478,11 @@ std::vector<std::string> EmoteRainService::resolve_emote_urls_sync(
     const std::string &access_token,
     std::vector<std::string> *out_matched_names
 ) {
+    if (trim_ascii(viewer_text) == "/default-emote.png") {
+        if (out_matched_names) out_matched_names->push_back("Default Emote");
+        return { "/default-emote.png" };
+    }
+
     ensure_caches_loaded(broadcaster_id, client_id, access_token);
 
     std::vector<std::string> tokens = tokenize_emote_input(viewer_text);
@@ -1358,10 +1547,7 @@ std::vector<std::string> EmoteRainService::resolve_emote_urls_sync(
         if (!fallback_u.empty()) {
             push_unique(fallback_u, "random emote");
         } else {
-            std::string u, name;
-            if (search_7tv_gql_emote("KEKW", u, name)) {
-                push_unique(u, name);
-            }
+            push_unique("/default-emote.png", "Default Emote");
         }
     }
 

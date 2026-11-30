@@ -41,6 +41,29 @@ struct vec2 {
     float y;
 };
 
+#ifdef __cplusplus
+struct alignas(16) obs_vec4 {
+    float x;
+    float y;
+    float z;
+    float w;
+};
+
+struct alignas(16) obs_matrix4 {
+    struct obs_vec4 x;
+    struct obs_vec4 y;
+    struct obs_vec4 z;
+    struct obs_vec4 t;
+};
+#else
+struct obs_vec4 {
+    float x, y, z, w;
+};
+struct obs_matrix4 {
+    struct obs_vec4 x, y, z, t;
+};
+#endif
+
 struct obs_sceneitem_crop {
     int left;
     int top;
@@ -166,11 +189,14 @@ const char *obs_source_get_name(const obs_source_t *source);
 const char *obs_source_get_unversioned_id(const obs_source_t *source);
 uint32_t obs_source_get_output_flags(const obs_source_t *source);
 bool obs_source_is_group(const obs_source_t *source);
+bool obs_source_active(const obs_source_t *source);
+bool obs_source_showing(const obs_source_t *source);
 uint32_t obs_source_get_width(const obs_source_t *source);
 uint32_t obs_source_get_height(const obs_source_t *source);
 
 obs_source_t *obs_source_get_filter_by_name(obs_source_t *source, const char *name);
 void obs_source_filter_add(obs_source_t *source, obs_source_t *filter);
+void obs_source_filter_remove(obs_source_t *source, obs_source_t *filter);
 void obs_source_enum_filters(obs_source_t *source, obs_source_enum_proc_t callback, void *param);
 void obs_source_set_enabled(obs_source_t *source, bool enabled);
 bool obs_source_enabled(const obs_source_t *source);
@@ -191,6 +217,8 @@ void obs_sceneitem_set_bounds_type(obs_sceneitem_t *item, enum obs_bounds_type t
 void obs_sceneitem_set_bounds_alignment(obs_sceneitem_t *item, uint32_t alignment);
 uint32_t obs_sceneitem_get_alignment(const obs_sceneitem_t *item);
 void obs_sceneitem_get_crop(const obs_sceneitem_t *item, struct obs_sceneitem_crop *crop);
+void obs_sceneitem_get_box_transform(const obs_sceneitem_t *item, struct obs_matrix4 *transform);
+float obs_sceneitem_get_rot(const obs_sceneitem_t *item);
 
 void obs_source_media_restart(obs_source_t *source);
 void obs_source_media_stop(obs_source_t *source);
@@ -201,6 +229,7 @@ obs_data_t *obs_data_create(void);
 obs_data_t *obs_source_get_settings(const obs_source_t *source);
 void obs_source_update(obs_source_t *source, obs_data_t *settings);
 void obs_data_set_string(obs_data_t *data, const char *name, const char *val);
+const char *obs_data_get_string(obs_data_t *data, const char *name);
 void obs_data_set_int(obs_data_t *data, const char *name, long long val);
 void obs_data_set_double(obs_data_t *data, const char *name, double val);
 double obs_data_get_double(obs_data_t *data, const char *name);

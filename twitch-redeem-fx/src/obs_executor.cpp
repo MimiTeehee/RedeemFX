@@ -1,9 +1,11 @@
 #include "obs_executor.h"
 #include "emote_rain.h"
 #include "obs_min_api.h"
+#include "punch_sfx_mixer.h"
 #include "win_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +37,7 @@ struct FilterActionTask {
     bool        is_octave_pitch    = false;
     bool        octave_down        = false;
     bool        is_boss_edit       = false;
+    bool        is_face_punch      = false;
     double      duration_sec       = 3.0;
     bool        enable             = true;
     bool        cycle_restart      = false;
@@ -47,10 +50,87 @@ struct FilterActionTask {
     std::function<void(const std::string &)> log_cb;
 };
 
+static std::mt19937 make_seeded_rng() {
+    static std::atomic<uint64_t> counter{0};
+    std::random_device rd;
+    uint64_t t1 = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    uint64_t t2 = static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    uint64_t c  = counter.fetch_add(1, std::memory_order_relaxed) + 0x9e3779b97f4a7c15ULL;
+    std::seed_seq seq{
+        rd(), rd(),
+        static_cast<uint32_t>(t1), static_cast<uint32_t>(t1 >> 32),
+        static_cast<uint32_t>(t2), static_cast<uint32_t>(t2 >> 32),
+        static_cast<uint32_t>(c),  static_cast<uint32_t>(c >> 32)
+    };
+    return std::mt19937(seq);
+}
+
 static bool is_top_level_scene(obs_source_t *src) {
     if (!src || obs_source_is_group(src)) return false;
     const char *id = obs_source_get_unversioned_id(src);
     return id && std::strcmp(id, "scene") == 0;
+}
+
+static void set_source_visible_in_all_scenes_ui(const std::string &source_name, bool visible) {
+    if (source_name.empty()) return;
+    struct VisCtx { std::string name; bool vis; } ctx{ source_name, visible };
+    obs_enum_scenes(
+        [](void *p, obs_source_t *sc_src) -> bool {
+            auto *c = static_cast<VisCtx *>(p);
+            if (!is_top_level_scene(sc_src)) return true;
+            obs_scene_t *sc = obs_scene_from_source(sc_src);
+            if (!sc) return true;
+            obs_sceneitem_t *item = obs_scene_find_source(sc, c->name.c_str());
+            if (!item) item = obs_scene_find_source_recursive(sc, c->name.c_str());
+            if (item) {
+                obs_sceneitem_set_visible(item, c->vis);
+            }
+            return true;
+        },
+        &ctx
+    );
+}
+
+static int add_hidden_source_to_scenes_ui(obs_source_t *src, const std::string &name, bool all_scenes) {
+    if (!src || name.empty()) return 0;
+    int added = 0;
+    if (all_scenes) {
+        struct AddCtx { obs_source_t *src; std::string name; int added; } ctx{ src, name, 0 };
+        obs_enum_scenes(
+            [](void *p, obs_source_t *sc_src) -> bool {
+                auto *c = static_cast<AddCtx *>(p);
+                if (!is_top_level_scene(sc_src)) return true;
+                obs_scene_t *sc = obs_scene_from_source(sc_src);
+                if (!sc) return true;
+                obs_sceneitem_t *it = obs_scene_find_source(sc, c->name.c_str());
+                if (!it) {
+                    it = obs_scene_add(sc, c->src);
+                    if (it) {
+                        obs_sceneitem_set_visible(it, false);
+                        ++c->added;
+                    }
+                }
+                return true;
+            },
+            &ctx
+        );
+        added = ctx.added;
+    } else {
+        obs_source_t *cur_sc_src = obs_frontend_get_current_scene();
+        obs_scene_t  *cur_sc     = cur_sc_src ? obs_scene_from_source(cur_sc_src) : nullptr;
+        if (cur_sc) {
+            obs_sceneitem_t *it = obs_scene_find_source(cur_sc, name.c_str());
+            if (!it) {
+                it = obs_scene_add(cur_sc, src);
+                if (it) {
+                    obs_sceneitem_set_visible(it, false);
+                    added = 1;
+                }
+            }
+        }
+        if (cur_sc_src) obs_source_release(cur_sc_src);
+    }
+    return added;
 }
 
 static void apply_text_update_ui(const std::string &text_src_name, const std::string &text_val) {
@@ -250,13 +330,16 @@ struct UiBounceState {
     vec2 return_start_pos{0.0f, 0.0f};
     bool throw_mode = false;
     float speed = 6.0f;
-    bool moving_right = true;
-    bool moving_down = true;
+    float dvd_vx = 6.0f;
+    float dvd_vy = 6.0f;
+    int ticks_alive = 0;
+    int corner_cooldown = 0;
     float vel_x = 0.0f;
     float vel_y = 0.0f;
     int wait_frames = 0;
     bool returning = false;
     int return_frame = 0;
+    std::function<void(const std::string &)> on_corner_hit;
     static constexpr int RETURN_FRAMES = 22; // ~350ms smooth cubic ease-out back home
 };
 
@@ -286,7 +369,36 @@ static obs_sceneitem_t *find_item_in_scene_by_name(const std::string &scene_name
     return item;
 }
 
-static void compute_item_bounds_extents(obs_sceneitem_t *item, float &min_x, float &max_x, float &min_y, float &max_y, float scene_w, float scene_h) {
+static void compute_item_canvas_rect(obs_sceneitem_t *item, float &out_left, float &out_top, float &out_right, float &out_bottom) {
+    obs_matrix4 m{};
+    obs_sceneitem_get_box_transform(item, &m);
+
+    float xs[4] = {
+        m.t.x,
+        m.x.x + m.t.x,
+        m.y.x + m.t.x,
+        m.x.x + m.y.x + m.t.x
+    };
+    float ys[4] = {
+        m.t.y,
+        m.x.y + m.t.y,
+        m.y.y + m.t.y,
+        m.x.y + m.y.y + m.t.y
+    };
+    float l = (std::min)({xs[0], xs[1], xs[2], xs[3]});
+    float r = (std::max)({xs[0], xs[1], xs[2], xs[3]});
+    float t = (std::min)({ys[0], ys[1], ys[2], ys[3]});
+    float b = (std::max)({ys[0], ys[1], ys[2], ys[3]});
+
+    if ((r - l) >= 1.0f && (b - t) >= 1.0f) {
+        out_left = l;
+        out_top = t;
+        out_right = r;
+        out_bottom = b;
+        return;
+    }
+
+    // Fallback when source dimensions/box_transform are not initialized yet
     obs_source_t *src = obs_sceneitem_get_source(item);
     float raw_w = (src && obs_source_get_width(src) > 0)  ? static_cast<float>(obs_source_get_width(src))  : 320.0f;
     float raw_h = (src && obs_source_get_height(src) > 0) ? static_cast<float>(obs_source_get_height(src)) : 180.0f;
@@ -296,43 +408,132 @@ static void compute_item_bounds_extents(obs_sceneitem_t *item, float &min_x, flo
     float cropped_w = (std::max)(16.0f, raw_w - static_cast<float>(crop.left + crop.right));
     float cropped_h = (std::max)(16.0f, raw_h - static_cast<float>(crop.top + crop.bottom));
 
+    vec2 sc{};
+    obs_sceneitem_get_scale(item, &sc);
     float disp_w = cropped_w;
     float disp_h = cropped_h;
     enum obs_bounds_type bt = obs_sceneitem_get_bounds_type(item);
     if (bt != OBS_BOUNDS_NONE) {
-        vec2 b{};
-        obs_sceneitem_get_bounds(item, &b);
-        if (b.x > 1.0f && b.y > 1.0f) {
-            disp_w = b.x;
-            disp_h = b.y;
+        vec2 bnd{};
+        obs_sceneitem_get_bounds(item, &bnd);
+        if (bnd.x > 1.0f && bnd.y > 1.0f) {
+            disp_w = bnd.x;
+            disp_h = bnd.y;
         }
     } else {
-        vec2 sc{};
-        obs_sceneitem_get_scale(item, &sc);
-        float sx = std::fabs(sc.x);
-        float sy = std::fabs(sc.y);
-        if (sx < 0.01f) sx = 1.0f;
-        if (sy < 0.01f) sy = 1.0f;
+        float sx = std::fabs(sc.x) < 0.01f ? 1.0f : std::fabs(sc.x);
+        float sy = std::fabs(sc.y) < 0.01f ? 1.0f : std::fabs(sc.y);
         disp_w = cropped_w * sx;
         disp_h = cropped_h * sy;
     }
 
-    disp_w = (std::min)(disp_w, scene_w);
-    disp_h = (std::min)(disp_h, scene_h);
-
     uint32_t align = obs_sceneitem_get_alignment(item);
-    float anchor_x = 0.5f;
-    if (align & OBS_ALIGN_LEFT) anchor_x = 0.0f;
-    else if (align & OBS_ALIGN_RIGHT) anchor_x = 1.0f;
+    float ax = (align & OBS_ALIGN_LEFT) ? 0.0f : ((align & OBS_ALIGN_RIGHT)  ? 1.0f : 0.5f);
+    float ay = (align & OBS_ALIGN_TOP)  ? 0.0f : ((align & OBS_ALIGN_BOTTOM) ? 1.0f : 0.5f);
+    if (sc.x < 0.0f) ax = 1.0f - ax;
+    if (sc.y < 0.0f) ay = 1.0f - ay;
 
-    float anchor_y = 0.5f;
-    if (align & OBS_ALIGN_TOP) anchor_y = 0.0f;
-    else if (align & OBS_ALIGN_BOTTOM) anchor_y = 1.0f;
+    vec2 pos{};
+    obs_sceneitem_get_pos(item, &pos);
+    float rad = obs_sceneitem_get_rot(item) * 0.0174532925f;
+    float cs = std::cos(rad);
+    float sn = std::sin(rad);
+    float lx0 = -ax * disp_w, lx1 = (1.0f - ax) * disp_w;
+    float ly0 = -ay * disp_h, ly1 = (1.0f - ay) * disp_h;
+    float cx[4] = { lx0, lx1, lx0, lx1 };
+    float cy[4] = { ly0, ly0, ly1, ly1 };
+    out_left = out_right = pos.x + cx[0] * cs - cy[0] * sn;
+    out_top  = out_bottom = pos.y + cx[0] * sn + cy[0] * cs;
+    for (int i = 1; i < 4; ++i) {
+        float px = pos.x + cx[i] * cs - cy[i] * sn;
+        float py = pos.y + cx[i] * sn + cy[i] * cs;
+        out_left   = (std::min)(out_left, px);
+        out_right  = (std::max)(out_right, px);
+        out_top    = (std::min)(out_top, py);
+        out_bottom = (std::max)(out_bottom, py);
+    }
+}
 
-    min_x = anchor_x * disp_w;
-    max_x = (std::max)(min_x, scene_w - (1.0f - anchor_x) * disp_w);
-    min_y = anchor_y * disp_h;
-    max_y = (std::max)(min_y, scene_h - (1.0f - anchor_y) * disp_h);
+static void compute_item_bounds_extents(obs_sceneitem_t *item, float &min_x, float &max_x, float &min_y, float &max_y, float scene_w, float scene_h) {
+    float rl = 0.0f, rt = 0.0f, rr = 0.0f, rb = 0.0f;
+    compute_item_canvas_rect(item, rl, rt, rr, rb);
+
+    vec2 pos{};
+    obs_sceneitem_get_pos(item, &pos);
+
+    float off_left   = pos.x - rl;
+    float off_right  = rr - pos.x;
+    float off_top    = pos.y - rt;
+    float off_bottom = rb - pos.y;
+
+    min_x = off_left;
+    max_x = scene_w - off_right;
+    if (max_x < min_x) {
+        float mid = 0.5f * (min_x + max_x);
+        min_x = max_x = mid;
+    }
+
+    min_y = off_top;
+    max_y = scene_h - off_bottom;
+    if (max_y < min_y) {
+        float mid = 0.5f * (min_y + max_y);
+        min_y = max_y = mid;
+    }
+}
+
+static bool ensure_niceshot_audio_source_ui() {
+    const char *name = "DVD Nice Shot Audio";
+    obs_source_t *asrc = obs_get_source_by_name(name);
+    if (!asrc) {
+        std::string afile = find_bundled_data_file("niceshot.wav");
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", true);
+        obs_data_set_string(s, "local_file", afile.c_str());
+        obs_data_set_bool(s, "restart_on_activate", true);
+        obs_data_set_bool(s, "looping", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
+        asrc = obs_source_create("ffmpeg_source", name, s, nullptr);
+        obs_data_release(s);
+        if (!asrc) return false;
+        obs_source_set_volume(asrc, 0.65f);
+        add_hidden_source_to_scenes_ui(asrc, name, true);
+        obs_source_media_stop(asrc);
+        obs_source_release(asrc);
+        return true;
+    }
+    obs_data_t *s = obs_source_get_settings(asrc);
+    if (s) {
+        if (!obs_data_get_bool(s, "close_when_inactive")) {
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_source_update(asrc, s);
+        }
+        obs_data_release(s);
+    }
+    add_hidden_source_to_scenes_ui(asrc, name, true);
+    obs_source_release(asrc);
+    return false;
+}
+
+static void play_niceshot_audio_ui() {
+    const char *name = "DVD Nice Shot Audio";
+    ensure_niceshot_audio_source_ui();
+    obs_source_t *asrc = obs_get_source_by_name(name);
+    if (asrc) {
+        set_source_visible_in_all_scenes_ui(name, true);
+        obs_source_media_restart(asrc);
+        obs_source_release(asrc);
+    }
+}
+
+static void stop_niceshot_audio_ui(void *) {
+    const char *name = "DVD Nice Shot Audio";
+    obs_source_t *asrc = obs_get_source_by_name(name);
+    if (asrc) {
+        obs_source_media_stop(asrc);
+        obs_source_release(asrc);
+    }
+    set_source_visible_in_all_scenes_ui(name, false);
 }
 
 struct BounceCmdTask {
@@ -343,6 +544,7 @@ struct BounceCmdTask {
     bool instant_restore = false;
     bool throw_mode = false;
     float speed     = 6.0f;
+    std::function<void(const std::string &)> on_corner_hit;
     std::function<void(const std::string &)> log_cb;
 };
 
@@ -404,8 +606,9 @@ static void run_bounce_cmd_ui(void *param) {
             return;
         }
 
-        static thread_local std::mt19937 rng{ std::random_device{}() };
+        auto rng = make_seeded_rng();
         std::uniform_int_distribution<int> coin(0, 1);
+        std::uniform_real_distribution<float> ang_dist(0.38f, 1.19f); // ~22 deg to 68 deg (never flat or stuck at 45!)
 
         auto it = g_ui_bounces.find(key);
         UiBounceState st;
@@ -420,12 +623,27 @@ static void run_bounce_cmd_ui(void *param) {
             st.source_name = cmd->source_name;
             obs_sceneitem_get_pos(item, &st.orig_pos);
             st.cur_pos = st.orig_pos;
-            st.moving_right = (coin(rng) == 1);
-            st.moving_down  = (coin(rng) == 1);
         }
-        st.throw_mode = cmd->throw_mode;
-        st.speed      = (std::clamp)(cmd->speed, 1.0f, 30.0f);
-        if (st.throw_mode) {
+        st.throw_mode    = cmd->throw_mode;
+        st.speed         = (std::clamp)(cmd->speed, 1.0f, 30.0f);
+        st.on_corner_hit = cmd->on_corner_hit;
+        st.ticks_alive   = 0;
+        st.corner_cooldown = 0;
+
+        if (!st.throw_mode) {
+            float min_x = 0.0f, max_x = BOUNCE_SPACE_W, min_y = 0.0f, max_y = BOUNCE_SPACE_H;
+            compute_item_bounds_extents(item, min_x, max_x, min_y, max_y, BOUNCE_SPACE_W, BOUNCE_SPACE_H);
+            float theta = ang_dist(rng);
+            float sx = (coin(rng) == 1) ? 1.0f : -1.0f;
+            float sy = (coin(rng) == 1) ? 1.0f : -1.0f;
+            if (st.cur_pos.x <= min_x + 4.0f) sx = 1.0f;
+            else if (st.cur_pos.x >= max_x - 4.0f) sx = -1.0f;
+            if (st.cur_pos.y <= min_y + 4.0f) sy = 1.0f;
+            else if (st.cur_pos.y >= max_y - 4.0f) sy = -1.0f;
+            float total_spd = st.speed * 1.41421356f;
+            st.dvd_vx = sx * std::cos(theta) * total_spd;
+            st.dvd_vy = sy * std::sin(theta) * total_spd;
+        } else {
             std::uniform_real_distribution<float> vx_dist(-45.0f, 45.0f);
             std::uniform_real_distribution<float> vy_dist(-38.0f, -20.0f);
             st.vel_x = vx_dist(rng);
@@ -441,7 +659,7 @@ static void run_bounce_cmd_ui(void *param) {
 }
 
 static void run_bounce_tick_ui(void *) {
-    static thread_local std::mt19937 rng{ std::random_device{}() };
+    static thread_local std::mt19937 rng = make_seeded_rng();
 
     for (auto it = g_ui_bounces.begin(); it != g_ui_bounces.end();) {
         UiBounceState &st = it->second;
@@ -477,23 +695,48 @@ static void run_bounce_tick_ui(void *) {
         vec2 next = st.cur_pos;
 
         if (!st.throw_mode) {
-            // Exact insin/obs-bounce DVD Bounce logic
-            if (st.moving_right && next.x < max_x) {
-                next.x = (std::min)(next.x + st.speed, max_x);
-                if (next.x >= max_x) st.moving_right = false;
-            } else {
-                st.moving_right = false;
-                next.x = (std::max)(next.x - st.speed, min_x);
-                if (next.x <= min_x) st.moving_right = true;
+            ++st.ticks_alive;
+            if (st.corner_cooldown > 0) --st.corner_cooldown;
+
+            bool can_move_x = (max_x - min_x > 8.0f);
+            bool can_move_y = (max_y - min_y > 8.0f);
+            bool hit_x = false;
+            bool hit_y = false;
+
+            next.x += st.dvd_vx;
+            next.y += st.dvd_vy;
+
+            if (next.x >= max_x) {
+                next.x = max_x;
+                st.dvd_vx = -std::fabs(st.dvd_vx);
+                if (can_move_x) hit_x = true;
+            } else if (next.x <= min_x) {
+                next.x = min_x;
+                st.dvd_vx = std::fabs(st.dvd_vx);
+                if (can_move_x) hit_x = true;
             }
 
-            if (st.moving_down && next.y < max_y) {
-                next.y = (std::min)(next.y + st.speed, max_y);
-                if (next.y >= max_y) st.moving_down = false;
-            } else {
-                st.moving_down = false;
-                next.y = (std::max)(next.y - st.speed, min_y);
-                if (next.y <= min_y) st.moving_down = true;
+            if (next.y >= max_y) {
+                next.y = max_y;
+                st.dvd_vy = -std::fabs(st.dvd_vy);
+                if (can_move_y) hit_y = true;
+            } else if (next.y <= min_y) {
+                next.y = min_y;
+                st.dvd_vy = std::fabs(st.dvd_vy);
+                if (can_move_y) hit_y = true;
+            }
+
+            float corner_tol = (std::max)(26.0f, st.speed * 3.5f);
+            bool near_x_edge = can_move_x && ((next.x - min_x) <= corner_tol || (max_x - next.x) <= corner_tol);
+            bool near_y_edge = can_move_y && ((next.y - min_y) <= corner_tol || (max_y - next.y) <= corner_tol);
+            bool corner_hit = (st.ticks_alive >= 15) && (st.corner_cooldown == 0) &&
+                              ((hit_x && hit_y) || (hit_x && near_y_edge) || (hit_y && near_x_edge));
+            if (corner_hit) {
+                st.corner_cooldown = 35;
+                play_niceshot_audio_ui();
+                if (st.on_corner_hit) {
+                    st.on_corner_hit(it->first);
+                }
             }
         } else {
             // Exact insin/obs-bounce Throw & Bounce physics
@@ -573,31 +816,64 @@ static bool attach_boss_filter_to_source(obs_source_t *target, const std::string
     return true;
 }
 
+static void remove_filter_by_name_ui(obs_source_t *src, const char *filter_name) {
+    if (!src || !filter_name) return;
+    obs_source_t *flt = obs_source_get_filter_by_name(src, filter_name);
+    if (flt) {
+        obs_source_set_enabled(flt, false);
+        obs_source_filter_remove(src, flt);
+        obs_source_release(flt);
+    }
+}
+
+static bool attach_face_punch_filter_to_source(obs_source_t *target, const std::string &filter_name) {
+    if (!target || filter_name.empty()) return false;
+    static constexpr const char *kEffectId = "face_detection_face_punch_v3";
+    static constexpr const char *kSrcProp  = "face_detection_face_punch_v3.punch_video_source";
+    static constexpr const char *kVidName  = "Face Punch Video";
+
+    obs_source_t *existing = obs_source_get_filter_by_name(target, filter_name.c_str());
+    if (existing) {
+        std::string cur_eff, cur_src;
+        obs_data_t *es = obs_source_get_settings(existing);
+        if (es) {
+            const char *eff = obs_data_get_string(es, "effect");
+            if (eff) cur_eff = eff;
+            const char *ps = obs_data_get_string(es, kSrcProp);
+            if (ps) cur_src = ps;
+            if (cur_eff == kEffectId) {
+                if (cur_src != kVidName) {
+                    obs_data_set_string(es, kSrcProp, kVidName);
+                    obs_source_update(existing, es);
+                }
+                obs_data_release(es);
+                obs_source_release(existing);
+                return false;
+            }
+            obs_data_release(es);
+        }
+        obs_source_set_enabled(existing, false);
+        obs_source_filter_remove(target, existing);
+        obs_source_release(existing);
+    }
+    obs_data_t *s = obs_data_create();
+    obs_data_set_string(s, "effect", kEffectId);
+    obs_data_set_string(s, kSrcProp, kVidName);
+    obs_source_t *flt = obs_source_create("shadertastic_filter", filter_name.c_str(), s, nullptr);
+    obs_data_release(s);
+    if (!flt) return false;
+    obs_source_set_enabled(flt, false);
+    obs_source_filter_add(target, flt);
+    obs_source_release(flt);
+    return true;
+}
+
 // -----------------------------------------------------------------------------
 // Musor Drop Engine (UI-thread audio ducking + 10% black dim + chroma-keyed video)
 // -----------------------------------------------------------------------------
 
 static std::unordered_map<std::string, float> g_musor_saved_vols;
 static bool g_musor_active = false;
-
-static void set_source_visible_in_all_scenes_ui(const std::string &source_name, bool visible) {
-    struct VisCtx { std::string name; bool vis; } ctx{ source_name, visible };
-    obs_enum_scenes(
-        [](void *p, obs_source_t *sc_src) -> bool {
-            auto *c = static_cast<VisCtx *>(p);
-            if (!is_top_level_scene(sc_src)) return true;
-            obs_scene_t *sc = obs_scene_from_source(sc_src);
-            if (!sc) return true;
-            obs_sceneitem_t *item = obs_scene_find_source(sc, c->name.c_str());
-            if (!item) item = obs_scene_find_source_recursive(sc, c->name.c_str());
-            if (item) {
-                obs_sceneitem_set_visible(item, c->vis);
-            }
-            return true;
-        },
-        &ctx
-    );
-}
 
 struct MusorCmdTask {
     bool enable = true;
@@ -667,6 +943,265 @@ static void run_musor_cmd_ui(void *param) {
         }
     }
     delete cmd;
+}
+
+// -----------------------------------------------------------------------------
+// Tomato Splat Engine (Blue-screen tomato throw+splat video keyed over webcam)
+// -----------------------------------------------------------------------------
+
+static void position_overlay_box_on_item_ui(obs_sceneitem_t *ov_item, float target_cx, float target_cy, float box_w, float box_h) {
+    if (!ov_item) return;
+    uint32_t tal = obs_sceneitem_get_alignment(ov_item);
+    float tax = (tal & OBS_ALIGN_LEFT) ? 0.0f : ((tal & OBS_ALIGN_RIGHT)  ? 1.0f : 0.5f);
+    float tay = (tal & OBS_ALIGN_TOP)  ? 0.0f : ((tal & OBS_ALIGN_BOTTOM) ? 1.0f : 0.5f);
+    vec2 pos{};
+    pos.x = target_cx - (0.5f - tax) * box_w;
+    pos.y = target_cy - (0.5f - tay) * box_h;
+    vec2 bnd{ box_w, box_h };
+    obs_sceneitem_set_pos(ov_item, &pos);
+    obs_sceneitem_set_bounds_type(ov_item, OBS_BOUNDS_SCALE_INNER);
+    obs_sceneitem_set_bounds(ov_item, &bnd);
+    obs_sceneitem_set_bounds_alignment(ov_item, OBS_ALIGN_CENTER);
+}
+
+static void attach_chroma_key_ui(obs_source_t *src, const char *filter_name, const char *color_type, int similarity, int smoothness, int spill) {
+    if (!src || !filter_name) return;
+    obs_source_t *ck = obs_source_get_filter_by_name(src, filter_name);
+    if (!ck) {
+        obs_data_t *ks = obs_data_create();
+        obs_data_set_string(ks, "key_color_type", color_type);
+        obs_data_set_int(ks, "similarity", similarity);
+        obs_data_set_int(ks, "smoothness", smoothness);
+        obs_data_set_int(ks, "spill", spill);
+        ck = obs_source_create("chroma_key_filter_v2", filter_name, ks, nullptr);
+        if (!ck) ck = obs_source_create("chroma_key_filter", filter_name, ks, nullptr);
+        obs_data_release(ks);
+        if (ck) {
+            obs_source_filter_add(src, ck);
+        }
+    } else {
+        obs_data_t *ks = obs_source_get_settings(ck);
+        if (ks) {
+            obs_data_set_string(ks, "key_color_type", color_type);
+            obs_data_set_int(ks, "similarity", similarity);
+            obs_data_set_int(ks, "smoothness", smoothness);
+            obs_data_set_int(ks, "spill", spill);
+            obs_source_update(ck, ks);
+            obs_data_release(ks);
+        }
+    }
+    if (ck) obs_source_release(ck);
+}
+
+struct TomatoCmdTask {
+    bool enable = true;
+    std::string target_source;
+    std::function<void(const std::string &)> log_cb;
+};
+
+static void run_tomato_cmd_ui(void *param) {
+    auto *cmd = static_cast<TomatoCmdTask *>(param);
+    const std::string vid_name = "Tomato Splat Video";
+
+    obs_source_t *vsrc = obs_get_source_by_name(vid_name.c_str());
+    if (cmd->enable) {
+        if (!vsrc) {
+            if (cmd->log_cb) cmd->log_cb("Warning: 'Tomato Splat Video' not found — click Generate Assets on Tomato Splat first.");
+            delete cmd;
+            return;
+        }
+        obs_data_t *s = obs_source_get_settings(vsrc);
+        if (s) {
+            std::string vfile = find_bundled_data_file("tomato_splat.mp4");
+            const char *cur_lf = obs_data_get_string(s, "local_file");
+            bool changed = false;
+            if (!obs_data_get_bool(s, "close_when_inactive")) {
+                obs_data_set_bool(s, "close_when_inactive", true);
+                obs_data_set_bool(s, "restart_on_activate", true);
+                changed = true;
+            }
+            if (!vfile.empty() && (!cur_lf || std::strcmp(cur_lf, vfile.c_str()) != 0)) {
+                obs_data_set_bool(s, "is_local_file", true);
+                obs_data_set_string(s, "local_file", vfile.c_str());
+                changed = true;
+            }
+            if (changed) obs_source_update(vsrc, s);
+            obs_data_release(s);
+        }
+        attach_chroma_key_ui(vsrc, "Tomato Splat Blue Key", "blue", 400, 80, 100);
+
+        obs_source_t *cur_sc_src = obs_frontend_get_current_scene();
+        if (cur_sc_src) {
+            obs_scene_t *sc = obs_scene_from_source(cur_sc_src);
+            if (sc) {
+                obs_sceneitem_t *t_item = obs_scene_find_source(sc, vid_name.c_str());
+                if (t_item) {
+                    auto rng = make_seeded_rng();
+                    std::uniform_real_distribution<float> unit_rnd(-1.0f, 1.0f);
+                    bool positioned_on_cam = false;
+
+                    if (!cmd->target_source.empty()) {
+                        obs_sceneitem_t *cam_item = obs_scene_find_source(sc, cmd->target_source.c_str());
+                        if (!cam_item) cam_item = obs_scene_find_source_recursive(sc, cmd->target_source.c_str());
+                        if (cam_item) {
+                            float cl = 0.0f, ct = 0.0f, cr = 0.0f, cb = 0.0f;
+                            compute_item_canvas_rect(cam_item, cl, ct, cr, cb);
+                            float cw = cr - cl;
+                            float ch = cb - ct;
+                            float cx = 0.5f * (cl + cr);
+                            float cy = 0.5f * (ct + cb);
+                            float bw = (std::clamp)(cw * 1.45f, 440.0f, 1920.0f);
+                            float bh = (std::clamp)(ch * 1.45f, 260.0f, 1080.0f);
+                            float jx = unit_rnd(rng) * (cw * 0.06f);
+                            float jy = unit_rnd(rng) * (ch * 0.06f);
+                            position_overlay_box_on_item_ui(t_item, cx + jx, cy + jy, bw, bh);
+                            positioned_on_cam = true;
+                        }
+                    }
+
+                    if (!positioned_on_cam) {
+                        float jx = unit_rnd(rng) * 80.0f;
+                        float jy = unit_rnd(rng) * 40.0f;
+                        position_overlay_box_on_item_ui(t_item, 960.0f + jx, 540.0f + jy, 1920.0f, 1080.0f);
+                    }
+                }
+            }
+            obs_source_release(cur_sc_src);
+        }
+
+        set_source_visible_in_all_scenes_ui(vid_name, true);
+        obs_source_media_restart(vsrc);
+        obs_source_release(vsrc);
+    } else {
+        if (vsrc) {
+            obs_source_media_stop(vsrc);
+            obs_source_release(vsrc);
+        }
+        set_source_visible_in_all_scenes_ui(vid_name, false);
+    }
+    delete cmd;
+}
+
+static std::string make_punch_temp_mix_path() {
+    static std::atomic<int> g_mix_slot{ 0 };
+    int slot = g_mix_slot.fetch_add(1, std::memory_order_relaxed) & 1;
+    try {
+        std::filesystem::path p = std::filesystem::temp_directory_path() /
+            ("redeemfx_punch_mix_" + std::to_string(slot) + ".wav");
+        auto u8 = p.u8string();
+        return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+    } catch (...) {
+        return "";
+    }
+}
+
+static obs_source_t *ensure_punch_video_source_ui(bool *out_created = nullptr) {
+    if (out_created) *out_created = false;
+    const std::string vid_name = "Face Punch Video";
+    std::string vfile = find_bundled_data_file("face_punch.mp4");
+    obs_source_t *vsrc = obs_get_source_by_name(vid_name.c_str());
+    if (!vsrc) {
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", true);
+        if (!vfile.empty()) obs_data_set_string(s, "local_file", vfile.c_str());
+        obs_data_set_bool(s, "restart_on_activate", true);
+        obs_data_set_bool(s, "looping", false);
+        obs_data_set_bool(s, "close_when_inactive", false);
+        obs_data_set_bool(s, "clear_on_media_end", true);
+        vsrc = obs_source_create("ffmpeg_source", vid_name.c_str(), s, nullptr);
+        obs_data_release(s);
+        if (vsrc && out_created) *out_created = true;
+    } else {
+        obs_data_t *s = obs_source_get_settings(vsrc);
+        if (s) {
+            obs_data_set_bool(s, "is_local_file", true);
+            if (!vfile.empty()) obs_data_set_string(s, "local_file", vfile.c_str());
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_data_set_bool(s, "looping", false);
+            obs_data_set_bool(s, "close_when_inactive", false);
+            obs_data_set_bool(s, "clear_on_media_end", true);
+            obs_source_update(vsrc, s);
+            obs_data_release(s);
+        }
+    }
+    if (vsrc) {
+        obs_source_set_volume(vsrc, 0.0f);
+        remove_filter_by_name_ui(vsrc, "Face Punch Chroma Key");
+        add_hidden_source_to_scenes_ui(vsrc, vid_name, true);
+        set_source_visible_in_all_scenes_ui(vid_name, false);
+    }
+    return vsrc;
+}
+
+static obs_source_t *ensure_punch_audio_source_ui(const std::string &wav_path, bool *out_created = nullptr) {
+    if (out_created) *out_created = false;
+    const std::string aud_name = "Face Punch Audio";
+    obs_source_t *asrc = obs_get_source_by_name(aud_name.c_str());
+    if (!asrc) {
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", true);
+        if (!wav_path.empty()) obs_data_set_string(s, "local_file", wav_path.c_str());
+        obs_data_set_bool(s, "restart_on_activate", true);
+        obs_data_set_bool(s, "looping", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
+        asrc = obs_source_create("ffmpeg_source", aud_name.c_str(), s, nullptr);
+        obs_data_release(s);
+        if (asrc) {
+            obs_source_set_volume(asrc, 0.85f);
+            if (out_created) *out_created = true;
+        }
+    } else {
+        obs_data_t *s = obs_source_get_settings(asrc);
+        if (s) {
+            obs_data_set_bool(s, "is_local_file", true);
+            if (!wav_path.empty()) obs_data_set_string(s, "local_file", wav_path.c_str());
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_data_set_bool(s, "looping", false);
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_source_update(asrc, s);
+            obs_data_release(s);
+        }
+    }
+    if (asrc) {
+        add_hidden_source_to_scenes_ui(asrc, aud_name, true);
+    }
+    return asrc;
+}
+
+static void set_face_punch_video_active_ui(bool enable) {
+    const std::string vid_name = "Face Punch Video";
+    const std::string aud_name = "Face Punch Audio";
+    if (!enable) {
+        if (obs_source_t *vsrc = obs_get_source_by_name(vid_name.c_str())) {
+            obs_source_media_stop(vsrc);
+            obs_source_release(vsrc);
+        }
+        set_source_visible_in_all_scenes_ui(vid_name, false);
+        if (obs_source_t *asrc = obs_get_source_by_name(aud_name.c_str())) {
+            obs_source_media_stop(asrc);
+            obs_source_release(asrc);
+        }
+        set_source_visible_in_all_scenes_ui(aud_name, false);
+        return;
+    }
+
+    if (obs_source_t *vsrc = ensure_punch_video_source_ui()) {
+        obs_source_media_restart(vsrc);
+        obs_source_release(vsrc);
+    }
+
+    std::string sfx1 = find_bundled_data_file("punch_sfx_1.wav");
+    std::string sfx2 = find_bundled_data_file("punch_sfx_2.wav");
+    std::string mix_path = make_punch_temp_mix_path();
+    std::string audio_file = sfx1;
+    if (!mix_path.empty() && build_randomized_punch_mix_wav({ sfx1, sfx2 }, mix_path)) {
+        audio_file = mix_path;
+    }
+    if (obs_source_t *asrc = ensure_punch_audio_source_ui(audio_file)) {
+        set_source_visible_in_all_scenes_ui(aud_name, true);
+        obs_source_media_restart(asrc);
+        obs_source_release(asrc);
+    }
 }
 
 static bool attach_wspeed_filter_to_source(obs_source_t *target, const std::string &filter_name, const std::string &text_source_name) {
@@ -759,6 +1294,9 @@ static void run_filter_task_on_ui(void *param) {
     } else if (!task->target_source.empty() && !task->filter_name.empty()) {
         obs_source_t *src = obs_get_source_by_name(task->target_source.c_str());
         if (src) {
+            if (task->is_face_punch && task->enable) {
+                attach_face_punch_filter_to_source(src, task->filter_name);
+            }
             obs_source_t *flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
             if (!flt && task->enable && !task->is_laser_eyes) {
                 if (task->is_audio_wobble) {
@@ -772,6 +1310,9 @@ static void run_filter_task_on_ui(void *param) {
                     flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
                 } else if (task->is_boss_edit) {
                     attach_boss_filter_to_source(src, task->filter_name);
+                    flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
+                } else if (task->is_face_punch) {
+                    attach_face_punch_filter_to_source(src, task->filter_name);
                     flt = obs_source_get_filter_by_name(src, task->filter_name.c_str());
                 } else if (to_lower_ascii(task->filter_name).find("speed") != std::string::npos) {
                     attach_wspeed_filter_to_source(src, task->filter_name, task->text_source);
@@ -816,18 +1357,28 @@ static void run_filter_task_on_ui(void *param) {
         if (task->restart_audio && final_enabled) {
             obs_source_t *asrc = obs_get_source_by_name(task->audio_source.c_str());
             if (asrc) {
-                if (task->is_phonk_edit) {
-                    std::string track = pick_random_phonk_audio_file();
-                    if (!track.empty()) {
-                        obs_data_t *s = obs_source_get_settings(asrc);
-                        if (s) {
+                obs_data_t *s = obs_source_get_settings(asrc);
+                if (s) {
+                    bool changed = false;
+                    if (!obs_data_get_bool(s, "close_when_inactive")) {
+                        obs_data_set_bool(s, "close_when_inactive", true);
+                        obs_data_set_bool(s, "restart_on_activate", true);
+                        changed = true;
+                    }
+                    if (task->is_phonk_edit) {
+                        std::string track = pick_random_phonk_audio_file();
+                        if (!track.empty()) {
                             obs_data_set_bool(s, "is_local_file", true);
                             obs_data_set_string(s, "local_file", track.c_str());
-                            obs_source_update(asrc, s);
-                            obs_data_release(s);
+                            changed = true;
                         }
                     }
+                    if (changed) {
+                        obs_source_update(asrc, s);
+                    }
+                    obs_data_release(s);
                 }
+                set_source_visible_in_all_scenes_ui(task->audio_source, true);
                 obs_source_media_restart(asrc);
                 obs_source_release(asrc);
             } else if (task->log_cb) {
@@ -839,7 +1390,12 @@ static void run_filter_task_on_ui(void *param) {
                 obs_source_media_stop(asrc);
                 obs_source_release(asrc);
             }
+            set_source_visible_in_all_scenes_ui(task->audio_source, false);
         }
+    }
+
+    if (task->is_face_punch) {
+        set_face_punch_video_active_ui(final_enabled);
     }
 
     if (task->toggle_mode && task->is_boss_edit && task->boss_toggle_cb) {
@@ -863,6 +1419,9 @@ static std::string make_effect_key(const RedeemRule &rule) {
     if (k == EffectKind::MusorDrop) {
         return "MUSOR_DROP";
     }
+    if (k == EffectKind::TomatoSplat) {
+        return "TOMATO_SPLAT";
+    }
     if (k == EffectKind::BossEdit) {
         return "BOSS_EDIT";
     }
@@ -880,6 +1439,10 @@ static std::string make_effect_key(const RedeemRule &rule) {
     return to_lower_ascii(rule.target_source) + "::" + to_lower_ascii(rule.filter_name);
 }
 
+std::string ObsExecutor::effect_key_for_rule(const RedeemRule &rule) {
+    return make_effect_key(rule);
+}
+
 ObsExecutor::~ObsExecutor() {
     stop();
 }
@@ -893,6 +1456,7 @@ void ObsExecutor::start(
         std::lock_guard<std::mutex> lk(mu_);
         on_log_        = std::move(log_cb);
         on_boss_state_ = std::move(boss_cb);
+        niceshot_hide_pending_ = false;
     }
     stop_requested_.store(false);
     worker_ = std::thread(&ObsExecutor::worker_loop, this);
@@ -910,19 +1474,57 @@ void ObsExecutor::stop() {
         restore->instant_restore = true;
         run_bounce_cmd_ui(restore);
     }
-    // Restore any ducked audio volumes and hide Musor Drop sources synchronously before exit/unload
+    // Restore any ducked audio volumes and hide Musor Drop / Tomato Splat / Nice Shot sources before exit/unload
     if (g_musor_active) {
         auto *mc = new MusorCmdTask();
         mc->enable = false;
         run_musor_cmd_ui(mc);
     }
+    {
+        auto *tc = new TomatoCmdTask();
+        tc->enable = false;
+        run_tomato_cmd_ui(tc);
+    }
+    set_face_punch_video_active_ui(false);
+    stop_niceshot_audio_ui(nullptr);
     std::function<void(bool, const std::string &, const std::string &)> boss_cb;
     {
         std::lock_guard<std::mutex> lk(mu_);
         boss_cb = on_boss_state_;
+        niceshot_hide_pending_ = false;
         active_timers_.clear();
     }
     if (boss_cb) boss_cb(false, "", "");
+}
+
+void ObsExecutor::on_bounce_corner_hit(const std::string &key) {
+    if (stop_requested_.load()) return;
+    std::function<void(const std::string &)> log_cb_copy;
+    std::string reward_name;
+    double ext_sec = 0.0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto now = std::chrono::steady_clock::now();
+        niceshot_hide_pending_ = true;
+        niceshot_hide_at_      = now + std::chrono::milliseconds(2200);
+        auto it = active_timers_.find(key);
+        if (it != active_timers_.end() && !it->second.pending_on && it->second.corner_extensions < 3) {
+            int ext_ms = it->second.base_duration_ms > 0
+                ? it->second.base_duration_ms
+                : static_cast<int>((std::max)(it->second.rule.duration_sec, 0.2) * 1000.0);
+            it->second.expires_at += std::chrono::milliseconds(ext_ms);
+            ++it->second.corner_extensions;
+            ext_sec     = static_cast<double>(ext_ms) / 1000.0;
+            reward_name = it->second.rule.reward_title;
+            log_cb_copy = on_log_;
+        }
+    }
+    cv_.notify_one();
+    if (log_cb_copy && !reward_name.empty()) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "DVD CORNER HIT! Extended '%s' (+%.1fs, 2x duration) & played Nice Shot!", reward_name.c_str(), ext_sec);
+        log_cb_copy(buf);
+    }
 }
 
 void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool cycle_restart) {
@@ -933,6 +1535,9 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
         cmd->start_cmd   = true;
         cmd->throw_mode  = rule.bounce_throw_mode;
         cmd->speed       = static_cast<float>(rule.bounce_speed);
+        if (!rule.bounce_throw_mode) {
+            cmd->on_corner_hit = [this](const std::string &bk) { this->on_bounce_corner_hit(bk); };
+        }
         {
             std::lock_guard<std::mutex> lk(mu_);
             cmd->log_cb = on_log_;
@@ -950,10 +1555,22 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
         obs_queue_task(OBS_TASK_UI, run_musor_cmd_ui, mc, false);
         return;
     }
+    if (k == EffectKind::TomatoSplat) {
+        auto *tc = new TomatoCmdTask();
+        tc->enable        = true;
+        tc->target_source = rule.target_source;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            tc->log_cb = on_log_;
+        }
+        obs_queue_task(OBS_TASK_UI, run_tomato_cmd_ui, tc, false);
+        return;
+    }
 
     bool is_laser    = (k == EffectKind::LaserEyes);
     bool is_phonk    = (k == EffectKind::PhonkEdit);
     bool is_boss     = (k == EffectKind::BossEdit);
+    bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
     bool is_audio_fx = is_wobble || is_octave;
@@ -972,11 +1589,12 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     task->filter_name        = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                              : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
                              : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
+                             : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                              : rule.filter_name;
-    task->apply_all_scenes   = !is_laser && !is_audio_fx && rule.apply_all_scenes;
+    task->apply_all_scenes   = !is_laser && !is_punch && !is_audio_fx && rule.apply_all_scenes;
     task->audio_source       = rule.audio_source;
-    task->text_source        = (is_laser || is_audio_fx || is_boss) ? "" : rule.text_source;
-    task->text_value         = (is_laser || is_audio_fx || is_boss) ? "" : render_text_template(rule, user_name, user_input);
+    task->text_source        = (is_laser || is_audio_fx || is_boss || is_punch) ? "" : rule.text_source;
+    task->text_value         = (is_laser || is_audio_fx || is_boss || is_punch) ? "" : render_text_template(rule, user_name, user_input);
     task->is_laser_eyes      = is_laser;
     task->laser_audio_source = rule.laser_audio_source;
     task->laser_full_gain    = rule.laser_full_gain;
@@ -990,6 +1608,7 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     task->is_octave_pitch    = is_octave;
     task->octave_down        = rule.octave_down;
     task->is_boss_edit       = is_boss;
+    task->is_face_punch      = is_punch;
     task->duration_sec       = rule.duration_sec;
     task->enable             = true;
     task->cycle_restart      = cycle_restart && !is_audio_fx;
@@ -1016,13 +1635,19 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
         obs_queue_task(OBS_TASK_UI, run_musor_cmd_ui, mc, false);
         return;
     }
+    if (k == EffectKind::TomatoSplat) {
+        auto *tc = new TomatoCmdTask();
+        tc->enable = false;
+        obs_queue_task(OBS_TASK_UI, run_tomato_cmd_ui, tc, false);
+        return;
+    }
 
     bool is_laser    = (k == EffectKind::LaserEyes);
     bool is_phonk    = (k == EffectKind::PhonkEdit);
     bool is_boss     = (k == EffectKind::BossEdit);
+    bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
-    bool is_hasan    = (k == EffectKind::Hasan);
     bool is_audio_fx = is_wobble || is_octave;
 
     if (is_boss) {
@@ -1039,29 +1664,55 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
     task->filter_name       = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                             : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
                             : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
+                            : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                             : rule.filter_name;
-    task->apply_all_scenes  = !is_laser && !is_audio_fx && rule.apply_all_scenes;
+    task->apply_all_scenes  = !is_laser && !is_punch && !is_audio_fx && rule.apply_all_scenes;
     task->audio_source      = rule.audio_source;
     task->is_laser_eyes     = is_laser;
     task->is_phonk_edit     = is_phonk;
     task->is_audio_wobble   = is_wobble;
     task->is_octave_pitch   = is_octave;
     task->is_boss_edit      = is_boss;
+    task->is_face_punch     = is_punch;
     task->enable            = false;
-    task->stop_audio_on_off = (is_phonk || is_hasan || is_boss) && !rule.audio_source.empty();
+    task->stop_audio_on_off = !is_laser && !is_audio_fx && !rule.audio_source.empty();
     obs_queue_task(OBS_TASK_UI, run_filter_task_on_ui, task, false);
+}
+
+void ObsExecutor::force_on_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input) {
+    EffectKind k = detect_effect_kind(rule);
+    if (k == EffectKind::EmoteRain || k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) return;
+    std::string key = make_effect_key(rule);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        active_timers_.erase(key);
+    }
+    dispatch_on(rule, user_name, user_input, true);
+    cv_.notify_one();
+}
+
+void ObsExecutor::force_off_rule(const RedeemRule &rule) {
+    EffectKind k = detect_effect_kind(rule);
+    if (k == EffectKind::EmoteRain || k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) return;
+    std::string key = make_effect_key(rule);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        active_timers_.erase(key);
+    }
+    dispatch_off(rule);
+    cv_.notify_one();
 }
 
 void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool is_test) {
     EffectKind k = detect_effect_kind(rule);
-    if (k == EffectKind::EmoteRain) return; // Handled directly by EmoteRainService
+    if (k == EffectKind::EmoteRain || k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) return;
     bool is_laser    = (k == EffectKind::LaserEyes);
     bool is_phonk    = (k == EffectKind::PhonkEdit);
     bool is_boss     = (k == EffectKind::BossEdit);
+    bool is_punch    = (k == EffectKind::FacePunch);
     bool is_wobble   = (k == EffectKind::AudioWobble);
     bool is_octave   = (k == EffectKind::OctavePitch);
     bool is_bounce   = (k == EffectKind::Bounce);
-    bool is_hasan    = (k == EffectKind::Hasan);
     bool is_audio_fx = is_wobble || is_octave;
     std::string key  = make_effect_key(rule);
 
@@ -1076,6 +1727,9 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
             cmd->toggle_cmd  = true;
             cmd->throw_mode  = rule.bounce_throw_mode;
             cmd->speed       = static_cast<float>(rule.bounce_speed);
+            if (!rule.bounce_throw_mode) {
+                cmd->on_corner_hit = [this](const std::string &bk) { this->on_bounce_corner_hit(bk); };
+            }
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 cmd->log_cb = on_log_;
@@ -1089,11 +1743,12 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->filter_name        = (is_wobble && rule.filter_name.empty()) ? "[RedeemFX] Audio Wobble (Pitch LFO)"
                                  : (is_octave && rule.filter_name.empty()) ? "[RedeemFX] Octave Pitch Shift"
                                  : (is_boss   && rule.filter_name.empty()) ? "[TikTok] Boss Edit (Shadertastic)"
+                                 : (is_punch  && rule.filter_name.empty()) ? "[Face Tracking] Face Punch (Shadertastic)"
                                  : rule.filter_name;
-        task->apply_all_scenes   = !is_laser && !is_audio_fx && rule.apply_all_scenes;
+        task->apply_all_scenes   = !is_laser && !is_punch && !is_audio_fx && rule.apply_all_scenes;
         task->audio_source       = rule.audio_source;
-        task->text_source        = (is_laser || is_audio_fx || is_boss) ? "" : rule.text_source;
-        task->text_value         = (is_laser || is_audio_fx || is_boss) ? "" : render_text_template(rule, user_name, user_input);
+        task->text_source        = (is_laser || is_audio_fx || is_boss || is_punch) ? "" : rule.text_source;
+        task->text_value         = (is_laser || is_audio_fx || is_boss || is_punch) ? "" : render_text_template(rule, user_name, user_input);
         task->is_laser_eyes      = is_laser;
         task->laser_audio_source = rule.laser_audio_source;
         task->laser_full_gain    = rule.laser_full_gain;
@@ -1107,12 +1762,13 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
         task->is_octave_pitch    = is_octave;
         task->octave_down        = rule.octave_down;
         task->is_boss_edit       = is_boss;
+        task->is_face_punch      = is_punch;
         task->boss_intro_text    = user_input;
         task->boss_mic_device    = rule.boss_mic_device;
         task->duration_sec       = rule.duration_sec;
         task->toggle_mode        = true;
         task->restart_audio      = !is_laser && !is_audio_fx && !rule.audio_source.empty();
-        task->stop_audio_on_off  = (is_phonk || is_hasan || is_boss) && !rule.audio_source.empty();
+        task->stop_audio_on_off  = !is_laser && !is_audio_fx && !rule.audio_source.empty();
         {
             std::lock_guard<std::mutex> lk(mu_);
             task->log_cb = on_log_;
@@ -1129,7 +1785,7 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
     bool was_queued = false;
     size_t queue_depth = 0;
     std::function<void(const std::string &)> log_cb_copy;
-    bool needs_off_pulse = (!is_laser && !is_audio_fx && !is_bounce && k != EffectKind::MusorDrop);
+    bool needs_off_pulse = (!is_laser && !is_audio_fx && !is_bounce && k != EffectKind::MusorDrop && k != EffectKind::TomatoSplat);
     {
         std::lock_guard<std::mutex> lk(mu_);
         log_cb_copy = on_log_;
@@ -1142,9 +1798,11 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
             was_queued = true;
         } else {
             ActiveEffectTimer timer;
-            timer.rule       = rule;
-            timer.user_name  = user_name;
-            timer.user_input = user_input;
+            timer.rule              = rule;
+            timer.user_name         = user_name;
+            timer.user_input        = user_input;
+            timer.base_duration_ms  = dur_ms;
+            timer.corner_extensions = 0;
             if (already_active && needs_off_pulse) {
                 timer.pending_on    = true;
                 timer.pending_on_at = now + std::chrono::milliseconds(50);
@@ -1178,11 +1836,17 @@ void ObsExecutor::worker_loop() {
         std::vector<RedeemRule> to_turn_off;
         std::function<void(const std::string &)> log_cb_copy;
         bool has_bounces = (g_ui_bounce_count.load() > 0);
+        bool hide_niceshot = false;
 
         {
             std::unique_lock<std::mutex> lk(mu_);
-            if (active_timers_.empty() && !has_bounces) {
-                cv_.wait(lk, [&] { return stop_requested_.load() || !active_timers_.empty() || g_ui_bounce_count.load() > 0; });
+            if (active_timers_.empty() && !has_bounces && !niceshot_hide_pending_) {
+                cv_.wait(lk, [&] {
+                    return stop_requested_.load() ||
+                           !active_timers_.empty() ||
+                           g_ui_bounce_count.load() > 0 ||
+                           niceshot_hide_pending_;
+                });
             } else {
                 int wait_ms = has_bounces ? 16 : 25;
                 cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return stop_requested_.load(); });
@@ -1191,6 +1855,10 @@ void ObsExecutor::worker_loop() {
 
             log_cb_copy = on_log_;
             auto now = std::chrono::steady_clock::now();
+            if (niceshot_hide_pending_ && now >= niceshot_hide_at_) {
+                niceshot_hide_pending_ = false;
+                hide_niceshot = true;
+            }
             for (auto it = active_timers_.begin(); it != active_timers_.end();) {
                 if (it->second.pending_on && now >= it->second.pending_on_at) {
                     it->second.pending_on = false;
@@ -1203,12 +1871,14 @@ void ObsExecutor::worker_loop() {
                         it->second.queued.pop_front();
                         int next_ms = static_cast<int>((std::max)(next.rule.duration_sec, 0.2) * 1000.0);
                         int gap_ms = (detect_effect_kind(next.rule) == EffectKind::Bounce) ? 400 : 150;
-                        it->second.rule          = std::move(next.rule);
-                        it->second.user_name     = std::move(next.user_name);
-                        it->second.user_input    = std::move(next.user_input);
-                        it->second.pending_on    = true;
-                        it->second.pending_on_at = now + std::chrono::milliseconds(gap_ms);
-                        it->second.expires_at    = it->second.pending_on_at + std::chrono::milliseconds(next_ms);
+                        it->second.rule              = std::move(next.rule);
+                        it->second.user_name         = std::move(next.user_name);
+                        it->second.user_input        = std::move(next.user_input);
+                        it->second.pending_on        = true;
+                        it->second.pending_on_at     = now + std::chrono::milliseconds(gap_ms);
+                        it->second.expires_at        = it->second.pending_on_at + std::chrono::milliseconds(next_ms);
+                        it->second.base_duration_ms  = next_ms;
+                        it->second.corner_extensions = 0;
                         ++it;
                     } else {
                         it = active_timers_.erase(it);
@@ -1219,6 +1889,9 @@ void ObsExecutor::worker_loop() {
             }
         }
 
+        if (hide_niceshot) {
+            obs_queue_task(OBS_TASK_UI, stop_niceshot_audio_ui, nullptr, false);
+        }
         for (const auto &t : to_turn_on) {
             if (log_cb_copy && !t.user_name.empty() && t.user_name != "TestViewer") {
                 log_cb_copy("Playing queued '" + t.rule.reward_title + "' by " + t.user_name + ".");
@@ -1282,14 +1955,118 @@ void ObsExecutor::apply_laser_eyes_settings(const RedeemRule &rule) {
     obs_source_release(src);
 }
 
+void ObsExecutor::silence_all_managed_media_sources(const std::vector<RedeemRule> &rules) {
+    std::vector<std::string> known_names = {
+        "W Speed Audio",
+        "Phonk Audio",
+        "HASAN Audio",
+        "Boss Edit Audio",
+        "Musor Drop Video",
+        "DVD Nice Shot Audio",
+        "Tomato Splat Video",
+        "Face Punch Video",
+        "Face Punch Audio"
+    };
+    for (const auto &r : rules) {
+        if (!r.audio_source.empty()) known_names.push_back(r.audio_source);
+    }
+
+    struct SilenceCtx {
+        std::vector<std::string> names;
+        std::string hasan_audio_path;
+    } ctx{ std::move(known_names), find_bundled_data_file("thunder_aura_audio.mp3") };
+
+    std::vector<std::string> targets;
+    struct CollectMediaCtx {
+        const SilenceCtx *sctx;
+        std::vector<std::string> targets;
+    } cctx{ &ctx, {} };
+
+    obs_enum_sources(
+        [](void *p, obs_source_t *src) -> bool {
+            auto *c = static_cast<CollectMediaCtx *>(p);
+            const char *id = obs_source_get_unversioned_id(src);
+            const char *nm = obs_source_get_name(src);
+            if (!id || !nm || !nm[0] || std::strcmp(id, "ffmpeg_source") != 0) return true;
+
+            std::string sname(nm);
+            std::string lo_name = to_lower_ascii(sname);
+            bool match = false;
+            for (const auto &kn : c->sctx->names) {
+                if (to_lower_ascii(kn) == lo_name) {
+                    match = true;
+                    break;
+                }
+            }
+            if (!match) {
+                obs_data_t *s = obs_source_get_settings(src);
+                if (s) {
+                    const char *lf = obs_data_get_string(s, "local_file");
+                    if (lf && to_lower_ascii(lf).find("twitch-redeem-fx") != std::string::npos) {
+                        match = true;
+                    }
+                    obs_data_release(s);
+                }
+            }
+            if (match) {
+                c->targets.push_back(sname);
+            }
+            return true;
+        },
+        &cctx
+    );
+
+    for (const auto &sname : cctx.targets) {
+        set_source_visible_in_all_scenes_ui(sname, false);
+        obs_source_t *src = obs_get_source_by_name(sname.c_str());
+        if (!src) continue;
+        bool is_punch_vid = (to_lower_ascii(sname) == "face punch video");
+        bool want_close   = !is_punch_vid;
+        obs_source_media_stop(src);
+        obs_data_t *s = obs_source_get_settings(src);
+        if (s) {
+            bool need_update = false;
+            if (obs_data_get_bool(s, "close_when_inactive") != want_close) {
+                obs_data_set_bool(s, "close_when_inactive", want_close);
+                need_update = true;
+            }
+            if (!obs_data_get_bool(s, "restart_on_activate")) {
+                obs_data_set_bool(s, "restart_on_activate", true);
+                need_update = true;
+            }
+            if (is_punch_vid) {
+                obs_source_set_volume(src, 0.0f);
+            }
+            if (to_lower_ascii(sname) == "hasan audio" && !ctx.hasan_audio_path.empty()) {
+                const char *cur_lf = obs_data_get_string(s, "local_file");
+                if (!cur_lf || std::strcmp(cur_lf, ctx.hasan_audio_path.c_str()) != 0) {
+                    obs_data_set_bool(s, "is_local_file", true);
+                    obs_data_set_string(s, "local_file", ctx.hasan_audio_path.c_str());
+                    need_update = true;
+                }
+            }
+            if (need_update) {
+                obs_source_update(src, s);
+                obs_source_media_stop(src);
+            }
+            obs_data_release(s);
+        }
+        obs_source_release(src);
+    }
+}
+
 void ObsExecutor::reset_all_managed_filters_off(const std::vector<RedeemRule> &rules) {
-    // Always make sure Musor Drop dim/video are hidden and audio volumes restored on startup/shutdown
+    // Always make sure overlay videos and managed media sources are hidden & stopped on startup/shutdown
     set_source_visible_in_all_scenes_ui("Musor Drop Video", false);
     set_source_visible_in_all_scenes_ui("Musor Drop Dim", false);
+    set_source_visible_in_all_scenes_ui("Tomato Splat Video", false);
+    set_source_visible_in_all_scenes_ui("Face Punch Video", false);
+    silence_all_managed_media_sources(rules);
 
     for (const auto &rule : rules) {
         EffectKind k = detect_effect_kind(rule);
-        if (k == EffectKind::Bounce || k == EffectKind::EmoteRain || k == EffectKind::MusorDrop) continue;
+        if (k == EffectKind::Bounce || k == EffectKind::EmoteRain || k == EffectKind::MusorDrop ||
+            k == EffectKind::TomatoSplat || k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) continue;
         std::string flt_name = rule.filter_name;
         if (k == EffectKind::AudioWobble && flt_name.empty()) {
             flt_name = "[RedeemFX] Audio Wobble (Pitch LFO)";
@@ -1297,6 +2074,8 @@ void ObsExecutor::reset_all_managed_filters_off(const std::vector<RedeemRule> &r
             flt_name = "[RedeemFX] Octave Pitch Shift";
         } else if (k == EffectKind::BossEdit && flt_name.empty()) {
             flt_name = "[TikTok] Boss Edit (Shadertastic)";
+        } else if (k == EffectKind::FacePunch && flt_name.empty()) {
+            flt_name = "[Face Tracking] Face Punch (Shadertastic)";
         }
         if (flt_name.empty()) continue;
 
@@ -1318,6 +2097,9 @@ void ObsExecutor::reset_all_managed_filters_off(const std::vector<RedeemRule> &r
         } else if (!rule.target_source.empty()) {
             obs_source_t *src = obs_get_source_by_name(rule.target_source.c_str());
             if (src) {
+                if (k == EffectKind::FacePunch) {
+                    attach_face_punch_filter_to_source(src, flt_name);
+                }
                 obs_source_t *flt = obs_source_get_filter_by_name(src, flt_name.c_str());
                 if (flt) {
                     obs_source_set_enabled(flt, false);
@@ -1398,6 +2180,32 @@ int ObsExecutor::reload_all_shadertastic_filters(const std::function<void(const 
         }
     }
     return reloaded;
+}
+
+int ObsExecutor::refresh_redeemfx_browser_sources(const std::function<void(const std::string &)> &log_cb) {
+    const char *names[] = { "Emote Rain Overlay", "Boss Edit Captions" };
+    int refreshed = 0;
+    for (const char *nm : names) {
+        obs_source_t *src = obs_get_source_by_name(nm);
+        if (!src) continue;
+        const char *id = obs_source_get_unversioned_id(src);
+        if (id && std::strcmp(id, "browser_source") == 0) {
+            obs_properties_t *props = obs_source_properties(src);
+            if (props) {
+                obs_property_t *btn = obs_properties_get(props, "refreshnocache");
+                if (btn) {
+                    obs_property_button_clicked(btn, src);
+                    ++refreshed;
+                }
+                obs_properties_destroy(props);
+            }
+        }
+        obs_source_release(src);
+    }
+    if (log_cb && refreshed > 0) {
+        log_cb("Refreshed " + std::to_string(refreshed) + " RedeemFX browser overlay(s) live.");
+    }
+    return refreshed;
 }
 
 void ObsExecutor::apply_wobble_settings(const RedeemRule &rule) {
@@ -1544,7 +2352,7 @@ AutoSetupResult ObsExecutor::generate_wspeed_assets(const std::string &target_so
     }
     if (text_src) obs_source_release(text_src);
 
-    // 2. Create or reuse 'W Speed Audio' Media Source
+    // 2. Create or reuse hidden 'W Speed Audio' Media Source (close_when_inactive so OBS never auto-plays at startup)
     obs_source_t *audio_src = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!audio_src) {
         std::string audio_file = find_bundled_data_file("w_speed_meme_audio.mp3");
@@ -1553,17 +2361,28 @@ AutoSetupResult ObsExecutor::generate_wspeed_assets(const std::string &target_so
         obs_data_set_string(settings, "local_file", audio_file.c_str());
         obs_data_set_bool(settings, "restart_on_activate", true);
         obs_data_set_bool(settings, "looping", false);
-        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_bool(settings, "close_when_inactive", true);
 
         audio_src = obs_source_create("ffmpeg_source", res.audio_source_name.c_str(), settings, nullptr);
         obs_data_release(settings);
 
-        if (audio_src && cur_scene) {
-            obs_scene_add(cur_scene, audio_src);
-            notes.push_back("Created 'W Speed Audio'");
+        if (audio_src) {
+            add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, all_scenes);
+            obs_source_media_stop(audio_src);
+            notes.push_back("Created hidden 'W Speed Audio'");
         }
     } else {
-        notes.push_back("Found existing 'W Speed Audio'");
+        obs_data_t *s = obs_source_get_settings(audio_src);
+        if (s) {
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_source_update(audio_src, s);
+            obs_data_release(s);
+        }
+        add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, all_scenes);
+        set_source_visible_in_all_scenes_ui(res.audio_source_name, false);
+        obs_source_media_stop(audio_src);
+        notes.push_back("Updated existing 'W Speed Audio' (hidden until trigger)");
     }
     if (audio_src) obs_source_release(audio_src);
 
@@ -1732,7 +2551,7 @@ AutoSetupResult ObsExecutor::generate_phonk_assets(const std::string &target_sou
     }
     if (text_src) obs_source_release(text_src);
 
-    // 2. Create or reuse 'Phonk Audio' Media Source (tracks shuffle automatically on trigger!)
+    // 2. Create or reuse hidden 'Phonk Audio' Media Source (tracks shuffle automatically on trigger!)
     obs_source_t *audio_src = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!audio_src) {
         std::string first_track = pick_random_phonk_audio_file();
@@ -1744,17 +2563,28 @@ AutoSetupResult ObsExecutor::generate_phonk_assets(const std::string &target_sou
         obs_data_set_string(settings, "local_file", first_track.c_str());
         obs_data_set_bool(settings, "restart_on_activate", true);
         obs_data_set_bool(settings, "looping", false);
-        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_bool(settings, "close_when_inactive", true);
 
         audio_src = obs_source_create("ffmpeg_source", res.audio_source_name.c_str(), settings, nullptr);
         obs_data_release(settings);
 
-        if (audio_src && cur_scene) {
-            obs_scene_add(cur_scene, audio_src);
-            notes.push_back("Created 'Phonk Audio' (auto-shuffles all 9 phonk tracks)");
+        if (audio_src) {
+            add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, all_scenes);
+            obs_source_media_stop(audio_src);
+            notes.push_back("Created hidden 'Phonk Audio' (auto-shuffles all 9 phonk tracks)");
         }
     } else {
-        notes.push_back("Found existing 'Phonk Audio'");
+        obs_data_t *s = obs_source_get_settings(audio_src);
+        if (s) {
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_source_update(audio_src, s);
+            obs_data_release(s);
+        }
+        add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, all_scenes);
+        set_source_visible_in_all_scenes_ui(res.audio_source_name, false);
+        obs_source_media_stop(audio_src);
+        notes.push_back("Updated existing 'Phonk Audio' (hidden until trigger)");
     }
     if (audio_src) obs_source_release(audio_src);
 
@@ -1854,6 +2684,23 @@ AutoSetupResult ObsExecutor::generate_octave_assets(const std::string &audio_sou
     return res;
 }
 
+AutoSetupResult ObsExecutor::generate_bounce_assets(const std::string &webcam_source_name) {
+    AutoSetupResult res;
+    res.audio_source_name = "DVD Nice Shot Audio";
+    bool created = ensure_niceshot_audio_source_ui();
+
+    std::vector<std::string> notes;
+    notes.push_back(created
+        ? "Created hidden 'DVD Nice Shot Audio' (plays niceshot.wav on DVD corner hits)"
+        : "Updated hidden 'DVD Nice Shot Audio' (plays niceshot.wav on DVD corner hits)");
+    if (!webcam_source_name.empty()) {
+        notes.push_back("Target webcam: '" + webcam_source_name + "'");
+    }
+    res.ok = true;
+    res.summary = join_bullet_notes(notes);
+    return res;
+}
+
 AutoSetupResult ObsExecutor::generate_hasan_assets(const std::string &webcam_source_name) {
     AutoSetupResult res;
     res.hasan_filter_name = "[Face Tracking] HASAN (Shadertastic)";
@@ -1874,33 +2721,41 @@ AutoSetupResult ObsExecutor::generate_hasan_assets(const std::string &webcam_sou
 
     std::vector<std::string> notes;
 
-    // 1. Create or reuse 'HASAN Audio' Media Source at a safe -12 dB (0.25) default volume
-    obs_source_t *cur_scene_src = obs_frontend_get_current_scene();
-    obs_scene_t  *cur_scene     = cur_scene_src ? obs_scene_from_source(cur_scene_src) : nullptr;
-    obs_source_t *audio_src     = obs_get_source_by_name(res.audio_source_name.c_str());
+    // 1. Create or reuse hidden 'HASAN Audio' Media Source at a safe -12 dB (0.25) default volume
+    std::string audio_file = find_bundled_data_file("thunder_aura_audio.mp3");
+    obs_source_t *audio_src = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!audio_src) {
-        std::string audio_file = find_bundled_data_file("thunder_aura_audio.mp3");
         obs_data_t *as = obs_data_create();
         obs_data_set_bool(as, "is_local_file", true);
         obs_data_set_string(as, "local_file", audio_file.c_str());
         obs_data_set_bool(as, "restart_on_activate", true);
         obs_data_set_bool(as, "looping", true);
-        obs_data_set_bool(as, "close_when_inactive", false);
+        obs_data_set_bool(as, "close_when_inactive", true);
 
         audio_src = obs_source_create("ffmpeg_source", res.audio_source_name.c_str(), as, nullptr);
         obs_data_release(as);
         if (audio_src) {
             obs_source_set_volume(audio_src, 0.25f); // Safe -12 dB default volume
-            if (cur_scene) {
-                obs_scene_add(cur_scene, audio_src);
-            }
-            notes.push_back("Created 'HASAN Audio' (default volume -12 dB)");
+            add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, true);
+            obs_source_media_stop(audio_src);
+            notes.push_back("Created hidden 'HASAN Audio' (default volume -12 dB)");
         }
     } else {
-        notes.push_back("Found existing 'HASAN Audio'");
+        obs_data_t *as = obs_source_get_settings(audio_src);
+        if (as) {
+            obs_data_set_bool(as, "is_local_file", true);
+            obs_data_set_string(as, "local_file", audio_file.c_str());
+            obs_data_set_bool(as, "restart_on_activate", true);
+            obs_data_set_bool(as, "close_when_inactive", true);
+            obs_source_update(audio_src, as);
+            obs_data_release(as);
+        }
+        add_hidden_source_to_scenes_ui(audio_src, res.audio_source_name, true);
+        set_source_visible_in_all_scenes_ui(res.audio_source_name, false);
+        obs_source_media_stop(audio_src);
+        notes.push_back("Updated 'HASAN Audio' with bundled thunder_aura_audio.mp3 (hidden until trigger)");
     }
     if (audio_src) obs_source_release(audio_src);
-    if (cur_scene_src) obs_source_release(cur_scene_src);
 
     // 2. Attach HASAN Shadertastic filter to webcam (disabled by default)
     bool added = false;
@@ -2022,7 +2877,7 @@ AutoSetupResult ObsExecutor::generate_boss_edit_assets(const std::string &target
     obs_scene_t  *cur_sc     = cur_sc_src ? obs_scene_from_source(cur_sc_src) : nullptr;
     std::vector<std::string> notes;
 
-    // 1. Create or reuse 'Boss Edit Audio' Media Source (-9 dB default volume so mic stays clear)
+    // 1. Create or reuse hidden 'Boss Edit Audio' Media Source (-9 dB default volume so mic stays clear)
     obs_source_t *asrc = obs_get_source_by_name(res.audio_source_name.c_str());
     if (!asrc) {
         std::string afile = find_bundled_data_file("boss_edit_audio.mp3");
@@ -2031,16 +2886,27 @@ AutoSetupResult ObsExecutor::generate_boss_edit_assets(const std::string &target
         obs_data_set_string(s, "local_file", afile.c_str());
         obs_data_set_bool(s, "restart_on_activate", true);
         obs_data_set_bool(s, "looping", true);
-        obs_data_set_bool(s, "close_when_inactive", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
         asrc = obs_source_create("ffmpeg_source", res.audio_source_name.c_str(), s, nullptr);
         obs_data_release(s);
         if (asrc) {
             obs_source_set_volume(asrc, 0.35f); // -9 dB safe background level
-            if (cur_sc) obs_scene_add(cur_sc, asrc);
-            notes.push_back("Created 'Boss Edit Audio' (default volume -9 dB)");
+            add_hidden_source_to_scenes_ui(asrc, res.audio_source_name, all_scenes);
+            obs_source_media_stop(asrc);
+            notes.push_back("Created hidden 'Boss Edit Audio' (default volume -9 dB)");
         }
     } else {
-        notes.push_back("Found existing 'Boss Edit Audio'");
+        obs_data_t *s = obs_source_get_settings(asrc);
+        if (s) {
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_source_update(asrc, s);
+            obs_data_release(s);
+        }
+        add_hidden_source_to_scenes_ui(asrc, res.audio_source_name, all_scenes);
+        set_source_visible_in_all_scenes_ui(res.audio_source_name, false);
+        obs_source_media_stop(asrc);
+        notes.push_back("Updated existing 'Boss Edit Audio' (hidden until trigger)");
     }
     if (asrc) obs_source_release(asrc);
 
@@ -2141,14 +3007,23 @@ AutoSetupResult ObsExecutor::generate_musor_drop_assets(bool all_scenes) {
         obs_data_set_string(s, "local_file", vfile.c_str());
         obs_data_set_bool(s, "restart_on_activate", true);
         obs_data_set_bool(s, "looping", false);
-        obs_data_set_bool(s, "close_when_inactive", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
         vid = obs_source_create("ffmpeg_source", vid_name.c_str(), s, nullptr);
         obs_data_release(s);
         if (vid) {
             obs_source_set_volume(vid, 0.55f); // Clear punchy volume over ducked sources
+            obs_source_media_stop(vid);
             notes.push_back("Created 'Musor Drop Video' (with audio)");
         }
     } else {
+        obs_data_t *s = obs_source_get_settings(vid);
+        if (s) {
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_source_update(vid, s);
+            obs_data_release(s);
+        }
+        obs_source_media_stop(vid);
         notes.push_back("Found existing 'Musor Drop Video'");
     }
 
@@ -2231,6 +3106,153 @@ AutoSetupResult ObsExecutor::generate_musor_drop_assets(bool all_scenes) {
 
     if (dim) obs_source_release(dim);
     if (vid) obs_source_release(vid);
+
+    res.ok = true;
+    res.summary = join_bullet_notes(notes);
+    return res;
+}
+
+AutoSetupResult ObsExecutor::generate_tomato_assets(bool all_scenes) {
+    AutoSetupResult res;
+    const std::string vid_name = "Tomato Splat Video";
+    std::string vfile = find_bundled_data_file("tomato_splat.mp4");
+    std::vector<std::string> notes;
+
+    obs_source_t *vid = obs_get_source_by_name(vid_name.c_str());
+    if (!vid) {
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", true);
+        obs_data_set_string(s, "local_file", vfile.c_str());
+        obs_data_set_bool(s, "restart_on_activate", true);
+        obs_data_set_bool(s, "looping", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
+        vid = obs_source_create("ffmpeg_source", vid_name.c_str(), s, nullptr);
+        obs_data_release(s);
+        if (vid) {
+            obs_source_set_volume(vid, 0.70f);
+            obs_source_media_stop(vid);
+            notes.push_back("Created hidden 'Tomato Splat Video' (blue-screen + audio)");
+        }
+    } else {
+        obs_data_t *s = obs_source_get_settings(vid);
+        if (s) {
+            obs_data_set_bool(s, "is_local_file", true);
+            obs_data_set_string(s, "local_file", vfile.c_str());
+            obs_data_set_bool(s, "restart_on_activate", true);
+            obs_data_set_bool(s, "looping", false);
+            obs_data_set_bool(s, "close_when_inactive", true);
+            obs_source_update(vid, s);
+            obs_data_release(s);
+        }
+        obs_source_media_stop(vid);
+        notes.push_back("Updated existing 'Tomato Splat Video' (blue-screen, hidden until trigger)");
+    }
+
+    if (!vid) {
+        res.ok = false;
+        res.summary = "Could not create 'Tomato Splat Video' Media Source.";
+        return res;
+    }
+
+    attach_chroma_key_ui(vid, "Tomato Splat Blue Key", "blue", 400, 80, 100);
+    notes.push_back("Ensured blue-screen Chroma Key filter on 'Tomato Splat Video'");
+
+    auto add_to_scene = [&](obs_scene_t *sc) -> bool {
+        if (!sc) return false;
+        obs_sceneitem_t *it = obs_scene_find_source(sc, vid_name.c_str());
+        bool is_new = false;
+        if (!it) {
+            it = obs_scene_add(sc, vid);
+            is_new = (it != nullptr);
+        }
+        if (it) {
+            vec2 pos{0.0f, 0.0f};
+            vec2 bnd{1920.0f, 1080.0f};
+            obs_sceneitem_set_pos(it, &pos);
+            obs_sceneitem_set_bounds_type(it, OBS_BOUNDS_SCALE_INNER);
+            obs_sceneitem_set_bounds(it, &bnd);
+            obs_sceneitem_set_bounds_alignment(it, OBS_ALIGN_CENTER);
+            obs_sceneitem_set_visible(it, false);
+        }
+        return is_new;
+    };
+
+    int added_scenes = 0;
+    if (all_scenes) {
+        struct TCtx { decltype(add_to_scene) *fn; int count; } tctx{ &add_to_scene, 0 };
+        obs_enum_scenes(
+            [](void *p, obs_source_t *sc_src) -> bool {
+                auto *c = static_cast<TCtx *>(p);
+                if (!is_top_level_scene(sc_src)) return true;
+                obs_scene_t *sc = obs_scene_from_source(sc_src);
+                if ((*c->fn)(sc)) ++c->count;
+                return true;
+            },
+            &tctx
+        );
+        added_scenes = tctx.count;
+    } else {
+        obs_source_t *cur_sc = obs_frontend_get_current_scene();
+        obs_scene_t *sc = cur_sc ? obs_scene_from_source(cur_sc) : nullptr;
+        if (add_to_scene(sc)) added_scenes = 1;
+        if (cur_sc) obs_source_release(cur_sc);
+    }
+
+    if (added_scenes > 0) {
+        notes.push_back("Added hidden 'Tomato Splat Video' to " + std::to_string(added_scenes) + " scene(s)");
+    } else {
+        notes.push_back("Tomato Splat already present in your scene(s)");
+    }
+
+    obs_source_release(vid);
+    res.ok = true;
+    res.summary = join_bullet_notes(notes);
+    return res;
+}
+
+AutoSetupResult ObsExecutor::generate_face_punch_assets(const std::string &webcam_source_name) {
+    AutoSetupResult res;
+    res.punch_filter_name = "[Face Tracking] Face Punch (Shadertastic)";
+
+    if (webcam_source_name.empty()) {
+        res.ok = false;
+        res.summary = "Select your Webcam source above first, then click Generate Assets.";
+        return res;
+    }
+
+    obs_source_t *webcam = obs_get_source_by_name(webcam_source_name.c_str());
+    if (!webcam) {
+        res.ok = false;
+        res.summary = "Webcam source '" + webcam_source_name + "' was not found in OBS.";
+        return res;
+    }
+
+    std::vector<std::string> notes;
+    bool v_created = false;
+    if (obs_source_t *vsrc = ensure_punch_video_source_ui(&v_created)) {
+        obs_source_media_stop(vsrc);
+        obs_source_release(vsrc);
+        notes.push_back(v_created
+            ? "Created hidden 'Face Punch Video' (tracked to your face via shader)"
+            : "Updated 'Face Punch Video' (hidden shader-tracked greenscreen gloves)");
+    }
+
+    bool a_created = false;
+    std::string sfx1 = find_bundled_data_file("punch_sfx_1.wav");
+    if (obs_source_t *asrc = ensure_punch_audio_source_ui(sfx1, &a_created)) {
+        obs_source_media_stop(asrc);
+        set_source_visible_in_all_scenes_ui("Face Punch Audio", false);
+        obs_source_release(asrc);
+        notes.push_back(a_created
+            ? "Created hidden 'Face Punch Audio' (randomized + pitch-shifted punch SFX)"
+            : "Updated 'Face Punch Audio' (randomized + pitch-shifted punch SFX)");
+    }
+
+    bool added = attach_face_punch_filter_to_source(webcam, res.punch_filter_name);
+    obs_source_release(webcam);
+
+    notes.push_back(std::string(added ? "Added Face Punch v3 face-tracked filter to '" : "Verified Face Punch v3 filter on '")
+                    + webcam_source_name + "'");
 
     res.ok = true;
     res.summary = join_bullet_notes(notes);

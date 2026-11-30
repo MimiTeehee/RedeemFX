@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -29,6 +30,25 @@ std::string trim_ascii(const std::string &s) {
 EffectKind detect_effect_kind(const RedeemRule &rule) {
     std::string flt = to_lower_ascii(rule.filter_name);
     std::string rew = to_lower_ascii(rule.reward_title);
+    // Meta-effects first so titles like "Random Effect" or "All Effects" never mis-match
+    if (rew.find("all effects") != std::string::npos || flt.find("all effects") != std::string::npos ||
+        rew.find("toggle all") != std::string::npos || flt.find("toggle all") != std::string::npos ||
+        rew.find("every effect") != std::string::npos || rew.find("everything") != std::string::npos ||
+        rew.find("chaos") != std::string::npos) {
+        return EffectKind::ToggleAll;
+    }
+    if (rew.find("random") != std::string::npos || flt.find("random") != std::string::npos ||
+        rew.find("roulette") != std::string::npos || rew.find("mystery") != std::string::npos) {
+        return EffectKind::RandomEffect;
+    }
+    if (flt.find("tomato") != std::string::npos || rew.find("tomato") != std::string::npos ||
+        flt.find("splat") != std::string::npos || rew.find("splat") != std::string::npos) {
+        return EffectKind::TomatoSplat;
+    }
+    if (flt.find("punch") != std::string::npos || rew.find("punch") != std::string::npos ||
+        flt.find("glove") != std::string::npos || rew.find("glove") != std::string::npos) {
+        return EffectKind::FacePunch;
+    }
     if (flt.find("laser") != std::string::npos || rew.find("laser") != std::string::npos) {
         return EffectKind::LaserEyes;
     }
@@ -350,6 +370,47 @@ PluginConfig make_default_config() {
     musor.duration_sec            = 6.1;
     cfg.rules.push_back(musor);
 
+    RedeemRule tomato;
+    tomato.enabled                = true;
+    tomato.reward_title           = "Tomato Splat";
+    tomato.reward_cost            = 400;
+    tomato.require_viewer_text    = false;
+    tomato.apply_all_scenes       = true;
+    tomato.filter_name            = "Tomato Splat Video";
+    tomato.mode                   = TriggerMode::TimedBurst;
+    tomato.duration_sec           = 7.8;
+    cfg.rules.push_back(tomato);
+
+    RedeemRule punch;
+    punch.enabled                 = true;
+    punch.reward_title            = "Face Punch";
+    punch.reward_cost             = 500;
+    punch.require_viewer_text     = false;
+    punch.apply_all_scenes        = false;
+    punch.filter_name             = "[Face Tracking] Face Punch (Shadertastic)";
+    punch.mode                    = TriggerMode::TimedBurst;
+    punch.duration_sec            = 5.4;
+    punch.audio_source            = "";
+    cfg.rules.push_back(punch);
+
+    RedeemRule toggle_all;
+    toggle_all.enabled            = true;
+    toggle_all.reward_title       = "All Effects";
+    toggle_all.reward_cost        = 2500;
+    toggle_all.filter_name        = "All Effects";
+    toggle_all.mode               = TriggerMode::TimedBurst;
+    toggle_all.duration_sec       = 10.0;
+    cfg.rules.push_back(toggle_all);
+
+    RedeemRule rand_fx;
+    rand_fx.enabled               = true;
+    rand_fx.reward_title          = "Random Effect";
+    rand_fx.reward_cost           = 500;
+    rand_fx.filter_name           = "Random Effect";
+    rand_fx.mode                  = TriggerMode::TimedBurst;
+    rand_fx.duration_sec          = 10.0;
+    cfg.rules.push_back(rand_fx);
+
     return cfg;
 }
 
@@ -413,6 +474,14 @@ bool load_config_file(const std::string &path, PluginConfig &out) {
             r.emote_rain_count    = static_cast<int>(item.get_int("emote_rain_count", 65));
             r.emote_rain_size     = static_cast<int>(item.get_int("emote_rain_size", 96));
             r.boss_mic_device     = item.get_string("boss_mic_device");
+            if (detect_effect_kind(r) == EffectKind::FacePunch) {
+                if (to_lower_ascii(r.audio_source) == "face punch audio") {
+                    r.audio_source.clear();
+                }
+                if (r.duration_sec <= 4.5 || std::fabs(r.duration_sec - 6.3) < 0.05) {
+                    r.duration_sec = 5.4;
+                }
+            }
             cfg.rules.push_back(std::move(r));
         }
     }

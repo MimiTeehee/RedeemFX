@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,12 @@ using std::min;
 #define IDR_VIDEO_MUSOR      117
 #define IDR_WHISPER_RUNTIME  118
 #define IDR_WHISPER_MODEL    119
+#define IDR_AUDIO_NICESHOT   120
+#define IDR_VIDEO_TOMATO     121
+#define IDR_SHADER_PUNCH     122
+#define IDR_VIDEO_PUNCH      123
+#define IDR_AUDIO_PUNCH1     124
+#define IDR_AUDIO_PUNCH2     125
 
 namespace fs = std::filesystem;
 
@@ -313,6 +320,18 @@ static bool extract_resource_to_file(int res_id, const fs::path &dest, std::wstr
     return true;
 }
 
+static bool extract_resource_to_file_retry(int res_id, const fs::path &dest, std::wstring &err, int retries = 25, DWORD delay_ms = 200) {
+    for (int attempt = 0; attempt <= retries; ++attempt) {
+        if (extract_resource_to_file(res_id, dest, err)) {
+            return true;
+        }
+        if (attempt < retries) {
+            Sleep(delay_ms);
+        }
+    }
+    return false;
+}
+
 static bool run_system_tar_extract(const fs::path &zip_path, const fs::path &dest_dir, std::wstring &err) {
     std::error_code ec;
     fs::create_directories(dest_dir, ec);
@@ -384,7 +403,8 @@ static bool are_all_shaders_installed(const fs::path &obs_dir) {
            fs::exists(f / L"face_detection_overdrive_laser_eyes" / L"main.hlsl", ec) &&
            fs::exists(f / L"phonk_edit" / L"main.hlsl", ec) &&
            fs::exists(f / L"face_detection_thunder_aura" / L"main.hlsl", ec) &&
-           fs::exists(f / L"boss_tiktok_edit" / L"main.hlsl", ec);
+           fs::exists(f / L"boss_tiktok_edit" / L"main.hlsl", ec) &&
+           fs::exists(f / L"face_detection_face_punch_v3" / L"main.hlsl", ec);
 }
 
 static bool are_fonts_installed() {
@@ -512,6 +532,60 @@ static std::wstring get_obs_dir_from_ui(HWND hwnd) {
     return strip_trailing_slashes(buf);
 }
 
+static void enable_shadertastic_dev_mode() {
+    PWSTR p = nullptr;
+    if (!SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p)) || !p) return;
+    fs::path cfg_dir = fs::path(p) / L"obs-studio" / L"plugin_config" / L"shadertastic";
+    CoTaskMemFree(p);
+    fs::path cfg_file = cfg_dir / L"settings.json";
+
+    std::error_code ec;
+    fs::create_directories(cfg_dir, ec);
+    std::string content;
+    {
+        std::ifstream in(cfg_file, std::ios::binary);
+        if (in.is_open()) {
+            content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+    }
+    auto trim_ws = [](std::string s) {
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
+        size_t i = 0;
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) ++i;
+        return s.substr(i);
+    };
+    content = trim_ws(std::move(content));
+    if (content.find("\"dev_mode_enabled\":true") != std::string::npos ||
+        content.find("\"dev_mode_enabled\": true") != std::string::npos) {
+        return;
+    }
+    auto pos_key = content.find("\"dev_mode_enabled\"");
+    if (pos_key != std::string::npos) {
+        auto pos_false = content.find("false", pos_key);
+        if (pos_false != std::string::npos) {
+            content.replace(pos_false, 5, "true");
+        }
+    } else if (!content.empty() && content.front() == '{' && content.back() == '}') {
+        bool has_entries = false;
+        for (size_t i = 1; i + 1 < content.size(); ++i) {
+            char c = content[i];
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                has_entries = true;
+                break;
+            }
+        }
+        std::string inject = std::string(has_entries ? "," : "") + "\"dev_mode_enabled\":true}";
+        content.replace(content.size() - 1, 1, inject);
+    } else {
+        content = "{\"dev_mode_enabled\":true}";
+    }
+
+    std::ofstream out(cfg_file, std::ios::binary | std::ios::trunc);
+    if (out.is_open()) {
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+}
+
 static bool run_full_install(
     HWND hwnd,
     const fs::path &obs_dir,
@@ -526,45 +600,52 @@ static bool run_full_install(
 
     if (do_shadertastic) {
         if (is_obs_running() && is_shadertastic_installed(obs_dir)) {
-            append_log(hwnd, L"[1/4] Shadertastic 1.3.1 is already installed — skipped while OBS is running.");
+            append_log(hwnd, L"[1/4] Shaderstatic 1.3.1 is already installed — skipped while OBS is running.");
         } else {
-            append_log(hwnd, L"[1/4] Installing Shadertastic 1.3.1 into " + obs_dir.wstring() + L"...");
+            append_log(hwnd, L"[1/4] Installing Shaderstatic 1.3.1 into " + obs_dir.wstring() + L"...");
             std::vector<std::wstring> skipped;
             if (!extract_zip_resource_into(IDR_SHADERTASTIC_ZIP, obs_dir, skipped, err)) {
-                final_msg = L"Failed installing Shadertastic: " + err;
+                final_msg = L"Failed installing Shaderstatic 1.3.1: " + err;
                 return false;
             }
             if (!skipped.empty()) {
-                append_log(hwnd, L"      Shadertastic 1.3.1 already up to date (skipped locked identical file).");
+                append_log(hwnd, L"      Shaderstatic 1.3.1 already up to date (skipped locked identical file).");
             } else {
-                append_log(hwnd, L"      Done: Shadertastic 1.3.1 installed.");
+                append_log(hwnd, L"      Done: Shaderstatic 1.3.1 installed.");
             }
         }
     } else {
-        append_log(hwnd, L"[1/4] Shadertastic 1.3.1 — skipped (already installed).");
+        append_log(hwnd, L"[1/4] Shaderstatic 1.3.1 — skipped (already installed).");
     }
 
     if (do_shaders) {
         fs::path filters_dir = obs_dir / L"data" / L"obs-plugins" / L"shadertastic" / L"effects" / L"filters";
-        append_log(hwnd, L"[2/4] Installing W Speed, Laser Eyes, Phonk, HASAN & Boss Edit into " + filters_dir.wstring() + L"...");
+        append_log(hwnd, L"[2/4] Installing Shaders into " + filters_dir.wstring() + L"...");
         std::vector<std::wstring> skipped;
         if (!extract_zip_resource_into(IDR_SHADER_WSPEED, filters_dir / L"w_speed_slowmo", skipped, err) ||
             !extract_zip_resource_into(IDR_SHADER_LASER, filters_dir / L"face_detection_overdrive_laser_eyes", skipped, err) ||
             !extract_zip_resource_into(IDR_SHADER_PHONK, filters_dir / L"phonk_edit", skipped, err) ||
             !extract_zip_resource_into(IDR_SHADER_THUNDER, filters_dir / L"face_detection_thunder_aura", skipped, err) ||
-            !extract_zip_resource_into(IDR_SHADER_BOSS, filters_dir / L"boss_tiktok_edit", skipped, err)) {
+            !extract_zip_resource_into(IDR_SHADER_BOSS, filters_dir / L"boss_tiktok_edit", skipped, err) ||
+            !extract_zip_resource_into(IDR_SHADER_PUNCH, filters_dir / L"face_detection_face_punch_v3", skipped, err)) {
             final_msg = L"Failed installing shaders: " + err;
             return false;
         }
-        // Clean up any stray zip copies left in effects/ root from older builds
+        // Remove obsolete v1/v2 folders & any stray zip copies left in effects/ root
         std::error_code ec;
+        fs::remove_all(filters_dir / L"face_detection_face_punch", ec);
+        fs::remove_all(filters_dir / L"face_detection_face_punch_v2", ec);
         fs::path effects_root = obs_dir / L"data" / L"obs-plugins" / L"shadertastic" / L"effects";
         fs::remove(effects_root / L"w_speed_slowmo.filter.shadertastic", ec);
         fs::remove(effects_root / L"face_detection_overdrive_laser_eyes.filter.shadertastic", ec);
         fs::remove(effects_root / L"phonk_edit.filter.shadertastic", ec);
         fs::remove(effects_root / L"face_detection_thunder_aura.filter.shadertastic", ec);
         fs::remove(effects_root / L"boss_tiktok_edit.filter.shadertastic", ec);
-        append_log(hwnd, L"      Done: All custom shaders installed.");
+        fs::remove(effects_root / L"face_detection_face_punch.filter.shadertastic", ec);
+        fs::remove(effects_root / L"face_detection_face_punch_v2.filter.shadertastic", ec);
+        fs::remove(effects_root / L"face_detection_face_punch_v3.filter.shadertastic", ec);
+        enable_shadertastic_dev_mode();
+        append_log(hwnd, L"      Done: Shaders installed.");
     }
 
     fs::path root = get_programdata_plugin_root();
@@ -575,7 +656,7 @@ static bool run_full_install(
         bool obs_open = is_obs_running();
         bool loader_compatible = is_compatible_hot_reload_loader(loader_dst);
 
-        append_log(hwnd, L"[3/4] Installing RedeemFX (hot-reloadable) & audio packs...");
+        append_log(hwnd, L"[3/4] Installing RedeemFX + Audio Packs...");
         std::vector<std::wstring> skipped_audio;
         // Only overwrite the proxy loader when OBS is closed or an upgrade from the legacy DLL is needed.
         if (!(obs_open && loader_compatible)) {
@@ -585,22 +666,32 @@ static bool run_full_install(
             }
         }
         bool core_already_same = resource_matches_file(IDR_CORE_DLL, core_dst);
-        if (!extract_resource_to_file(IDR_CORE_DLL, core_dst, err) ||
-            !extract_resource_to_file(IDR_AUDIO_WSPEED, root / L"data" / L"w_speed_meme_audio.mp3", err) ||
-            !extract_resource_to_file(IDR_AUDIO_THUNDER, root / L"data" / L"thunder_aura_audio.mp3", err) ||
-            !extract_resource_to_file(IDR_AUDIO_BOSS, root / L"data" / L"boss_edit_audio.mp3", err) ||
-            !extract_resource_to_file(IDR_VIDEO_MUSOR, root / L"data" / L"musor_drop.mp4", err) ||
-            !extract_zip_resource_into(IDR_WHISPER_RUNTIME, root / L"data" / L"whisper", skipped_audio, err) ||
-            !extract_resource_to_file(IDR_WHISPER_MODEL, root / L"data" / L"whisper" / L"ggml-base.en-q5_1.bin", err) ||
-            !extract_zip_resource_into(IDR_PHONK_TRACKS, root / L"data" / L"phonk", skipped_audio, err)) {
+        if (!extract_resource_to_file(IDR_CORE_DLL, core_dst, err)) {
             final_msg = err;
             return false;
         }
         std::error_code ec;
         if (do_shaders && obs_open && loader_compatible && core_already_same) {
-            // Bump core DLL timestamp so RedeemFX hot-reloads and triggers Shadertastic shader reload
+            // Bump core DLL timestamp immediately so OBS hot-reloads & releases any locked media handles
             fs::last_write_time(core_dst, fs::file_time_type::clock::now(), ec);
         }
+        if (!extract_resource_to_file_retry(IDR_AUDIO_WSPEED, root / L"data" / L"w_speed_meme_audio.mp3", err) ||
+            !extract_resource_to_file_retry(IDR_AUDIO_THUNDER, root / L"data" / L"thunder_aura_audio.mp3", err) ||
+            !extract_resource_to_file_retry(IDR_AUDIO_BOSS, root / L"data" / L"boss_edit_audio.mp3", err) ||
+            !extract_resource_to_file_retry(IDR_AUDIO_NICESHOT, root / L"data" / L"niceshot.wav", err) ||
+            !extract_resource_to_file_retry(IDR_AUDIO_PUNCH1, root / L"data" / L"punch_sfx_1.wav", err) ||
+            !extract_resource_to_file_retry(IDR_AUDIO_PUNCH2, root / L"data" / L"punch_sfx_2.wav", err) ||
+            !extract_resource_to_file_retry(IDR_VIDEO_PUNCH, root / L"data" / L"face_punch.mp4", err) ||
+            !extract_resource_to_file_retry(IDR_VIDEO_MUSOR, root / L"data" / L"musor_drop.mp4", err) ||
+            !extract_resource_to_file_retry(IDR_VIDEO_TOMATO, root / L"data" / L"tomato_splat.mp4", err) ||
+            !extract_zip_resource_into(IDR_WHISPER_RUNTIME, root / L"data" / L"whisper", skipped_audio, err) ||
+            !extract_resource_to_file_retry(IDR_WHISPER_MODEL, root / L"data" / L"whisper" / L"ggml-base.en-q5_1.bin", err) ||
+            !extract_zip_resource_into(IDR_PHONK_TRACKS, root / L"data" / L"phonk", skipped_audio, err)) {
+            final_msg = err;
+            return false;
+        }
+        fs::remove(root / L"data" / L"tomato_splat.webm", ec);
+        fs::remove(root / L"data" / L"face_punch_audio.mp3", ec);
         fs::path old_appdata = get_old_appdata_plugin_root();
         if (!old_appdata.empty() && fs::exists(old_appdata, ec)) {
             fs::remove_all(old_appdata, ec);
@@ -609,12 +700,12 @@ static bool run_full_install(
             hot_reloaded_live = true;
             append_log(hwnd, L"      Done: Live update applied — OBS will hot-reload RedeemFX automatically!");
         } else {
-            append_log(hwnd, L"      Done: RedeemFX loader, live core & audio packs installed.");
+            append_log(hwnd, L"      Done: RedeemFX + Audio Packs installed.");
         }
     }
 
     if (do_fonts) {
-        append_log(hwnd, L"[4/4] Installing Google Sans font family...");
+        append_log(hwnd, L"[4/4] Installing Fonts...");
         if (!install_font_resource(IDR_FONT_REGULAR, L"GoogleSans-Regular.ttf", L"Google Sans (TrueType)", err) ||
             !install_font_resource(IDR_FONT_BOLD, L"GoogleSans-Bold.ttf", L"Google Sans Bold (TrueType)", err) ||
             !install_font_resource(IDR_FONT_BOLDITALIC, L"GoogleSans-BoldItalic.ttf", L"Google Sans Bold Italic (TrueType)", err)) {
@@ -622,7 +713,7 @@ static bool run_full_install(
             return false;
         }
         SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 1500, nullptr);
-        append_log(hwnd, L"      Done: Google Sans fonts installed.");
+        append_log(hwnd, L"      Done: Fonts installed.");
     }
 
     out_guide_path = root / L"RedeemFX-Guide.txt";
@@ -631,7 +722,7 @@ static bool run_full_install(
         append_log(hwnd, L"Saved guide: " + out_guide_path.wstring());
     }
 
-    append_log(hwnd, L"Done. Opening RedeemFX-Guide.txt...");
+    append_log(hwnd, L"Done.");
     if (hot_reloaded_live) {
         final_msg =
             L"RedeemFX updated LIVE without restarting OBS!\n\n"
@@ -639,7 +730,6 @@ static bool run_full_install(
     } else {
         final_msg =
             L"RedeemFX installation complete!\n\n"
-            L"RedeemFX-Guide.txt will open now with quick setup steps.\n\n"
             L"Launch OBS Studio and open Tools -> RedeemFX.\n"
             L"(Future RedeemFX updates will apply live without restarting OBS!)";
     }
@@ -662,11 +752,17 @@ static bool run_uninstall(HWND hwnd, const fs::path &obs_dir, std::wstring &fina
     fs::remove_all(effects_dir / L"filters" / L"phonk_edit", ec);
     fs::remove_all(effects_dir / L"filters" / L"face_detection_thunder_aura", ec);
     fs::remove_all(effects_dir / L"filters" / L"boss_tiktok_edit", ec);
+    fs::remove_all(effects_dir / L"filters" / L"face_detection_face_punch", ec);
+    fs::remove_all(effects_dir / L"filters" / L"face_detection_face_punch_v2", ec);
+    fs::remove_all(effects_dir / L"filters" / L"face_detection_face_punch_v3", ec);
     fs::remove(effects_dir / L"w_speed_slowmo.filter.shadertastic", ec);
     fs::remove(effects_dir / L"face_detection_overdrive_laser_eyes.filter.shadertastic", ec);
     fs::remove(effects_dir / L"phonk_edit.filter.shadertastic", ec);
     fs::remove(effects_dir / L"face_detection_thunder_aura.filter.shadertastic", ec);
     fs::remove(effects_dir / L"boss_tiktok_edit.filter.shadertastic", ec);
+    fs::remove(effects_dir / L"face_detection_face_punch.filter.shadertastic", ec);
+    fs::remove(effects_dir / L"face_detection_face_punch_v2.filter.shadertastic", ec);
+    fs::remove(effects_dir / L"face_detection_face_punch_v3.filter.shadertastic", ec);
 
     fs::path old_appdata = get_old_appdata_plugin_root();
     if (!old_appdata.empty() && fs::exists(old_appdata, ec)) {
@@ -888,8 +984,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 case IDC_ROW_SHADERTASTIC:
                     draw_ios_toggle_row(
                         dis,
-                        L"Shadertastic 1.3.1",
-                        g_det_shadertastic ? L"Already installed (skipped automatically)" : L"OBS shader plugin required for W Speed, Laser Eyes, Phonk & HASAN",
+                        L"Shaderstatic 1.3.1",
+                        g_det_shadertastic ? L"Already installed (skipped automatically)" : L"OBS shader plugin required for W Speed, Laser Eyes, Phonk, HASAN & Face Punch",
                         g_opt_shadertastic,
                         true
                     );
@@ -897,8 +993,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 case IDC_ROW_SHADERS:
                     draw_ios_toggle_row(
                         dis,
-                        L"W Speed, Laser Eyes, Phonk & HASAN",
-                        g_det_shaders ? L"Already installed — only changed/new shader files will be written" : L"Installed directly into Shadertastic's built-in filter library",
+                        L"Shaders",
+                        g_det_shaders ? L"Already installed — only changed/new shader files will be written" : L"W Speed, Laser Eyes, Phonk, HASAN, Boss Edit & Face Punch filters",
                         g_opt_shaders,
                         true
                     );
@@ -907,7 +1003,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     draw_ios_toggle_row(
                         dis,
                         L"RedeemFX + Audio Packs",
-                        g_det_hot_reload ? L"Live hot-update ready (applies without restarting OBS)" : L"Twitch Channel Points integration, W Speed & 9 Phonk tracks",
+                        g_det_hot_reload ? L"Live hot-update ready (applies without restarting OBS)" : L"Twitch FX suite, Tomato Splat, Face Punch, Nice Shot, HASAN & Phonk audio",
                         g_opt_plugin,
                         true
                     );
@@ -915,8 +1011,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 case IDC_ROW_FONTS:
                     draw_ios_toggle_row(
                         dis,
-                        L"Google Sans Font",
-                        g_det_fonts ? L"Already installed (skipped automatically)" : L"Regular, Bold & Bold Italic installed for W Speed text",
+                        L"Fonts",
+                        g_det_fonts ? L"Already installed (skipped automatically)" : L"Google Sans Regular, Bold & Bold Italic for overlays",
                         g_opt_fonts,
                         false
                     );
@@ -959,9 +1055,6 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 std::wstring result_msg;
                 bool ok = run_full_install(hwnd, obs_dir, g_opt_shadertastic, g_opt_shaders, g_opt_plugin, g_opt_fonts, guide_path, result_msg);
                 MessageBoxW(hwnd, result_msg.c_str(), L"RedeemFX Setup", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONERROR));
-                if (ok && !guide_path.empty() && fs::exists(guide_path)) {
-                    ShellExecuteW(hwnd, L"open", guide_path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                }
             } else if (id == IDC_BTN_UNINST) {
                 fs::path obs_dir(get_obs_dir_from_ui(hwnd));
                 std::wstring result_msg;

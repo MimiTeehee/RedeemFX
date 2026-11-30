@@ -20,8 +20,9 @@ public:
     EmoteRainService() = default;
     ~EmoteRainService();
 
-    void start(std::function<void(const std::string &)> log_cb);
+    void start(std::function<void(const std::string &)> log_cb, int port = EMOTE_RAIN_PORT);
     void stop();
+    int bound_port() const { return bound_port_.load(); }
 
     static std::string overlay_url();
     static std::string boss_overlay_url();
@@ -80,6 +81,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<int>  active_jobs_{0};
     bool              wsa_started_{false};
+    std::atomic<int>  bound_port_{0};
     uintptr_t listen_sock_{static_cast<uintptr_t>(~0ULL)};
     std::thread server_thread_;
 

@@ -13,8 +13,10 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 using namespace trfx;
 
@@ -33,6 +35,24 @@ std::atomic<bool> g_auth_cancel{false};
 std::thread g_auth_thread;
 std::atomic<bool> g_shutdown_done{false};
 std::atomic<int> g_bg_jobs{0};
+std::mutex g_meta_mu;
+bool g_toggle_all_active = false;
+std::string g_last_random_title;
+
+static std::mt19937 make_meta_rng() {
+    static std::atomic<uint64_t> counter{0};
+    std::random_device rd;
+    uint64_t t1 = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    uint64_t t2 = static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    uint64_t c  = counter.fetch_add(1, std::memory_order_relaxed) + 0x9e3779b97f4a7c15ULL;
+    std::seed_seq seq{
+        rd(), rd(),
+        static_cast<uint32_t>(t1), static_cast<uint32_t>(t1 >> 32),
+        static_cast<uint32_t>(t2), static_cast<uint32_t>(t2 >> 32),
+        static_cast<uint32_t>(c),  static_cast<uint32_t>(c >> 32)
+    };
+    return std::mt19937(seq);
+}
 
 struct BgJobGuard {
     BgJobGuard() { g_bg_jobs.fetch_add(1, std::memory_order_acq_rel); }
@@ -87,6 +107,12 @@ static void fetch_rewards_async() {
 
 static std::string pick_reward_color(const RedeemRule &r) {
     std::string lo = to_lower_ascii(r.reward_title);
+    if (lo.find("all effects") != std::string::npos || lo.find("toggle all") != std::string::npos ||
+        lo.find("every effect") != std::string::npos || lo.find("chaos") != std::string::npos) return "#FF9F0A";
+    if (lo.find("random") != std::string::npos || lo.find("roulette") != std::string::npos ||
+        lo.find("mystery") != std::string::npos) return "#32ADE6";
+    if (lo.find("tomato") != std::string::npos || lo.find("splat") != std::string::npos) return "#FF3B30";
+    if (lo.find("punch") != std::string::npos || lo.find("glove") != std::string::npos) return "#FF2D55";
     if (lo.find("speed") != std::string::npos) return "#1FB844";
     if (lo.find("laser") != std::string::npos) return "#E5A800";
     if (lo.find("phonk") != std::string::npos) return "#222226";
@@ -320,6 +346,161 @@ static void begin_device_auth(const std::string &client_id) {
     });
 }
 
+static bool is_rule_ready_for_meta(const RedeemRule &r) {
+    if (!r.enabled) return false;
+    EffectKind k = detect_effect_kind(r);
+    if (k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) return false;
+    if (k == EffectKind::WSpeed || k == EffectKind::PhonkEdit || k == EffectKind::BossEdit ||
+        k == EffectKind::EmoteRain || k == EffectKind::MusorDrop || k == EffectKind::TomatoSplat) {
+        return r.apply_all_scenes || !r.target_source.empty();
+    }
+    return !r.target_source.empty();
+}
+
+static std::vector<RedeemRule> collect_meta_candidates(const PluginConfig &snap, bool deduplicate_keys) {
+    std::vector<RedeemRule> raw;
+    for (const auto &r : snap.rules) {
+        if (is_rule_ready_for_meta(r)) raw.push_back(r);
+    }
+    if (!deduplicate_keys || raw.size() <= 1) return raw;
+
+    std::unordered_map<std::string, std::vector<RedeemRule>> by_key;
+    std::vector<std::string> key_order;
+    for (const auto &r : raw) {
+        EffectKind k = detect_effect_kind(r);
+        std::string key = (k == EffectKind::EmoteRain) ? "EMOTE_RAIN" : ObsExecutor::effect_key_for_rule(r);
+        if (by_key.find(key) == by_key.end()) {
+            key_order.push_back(key);
+        }
+        by_key[key].push_back(r);
+    }
+
+    auto rng = make_meta_rng();
+    std::vector<RedeemRule> out;
+    out.reserve(key_order.size());
+    for (const auto &key : key_order) {
+        const auto &bucket = by_key[key];
+        if (bucket.size() == 1) {
+            out.push_back(bucket[0]);
+        } else {
+            std::uniform_int_distribution<size_t> dist(0, bucket.size() - 1);
+            out.push_back(bucket[dist(rng)]);
+        }
+    }
+    return out;
+}
+
+static void trigger_single_concrete_rule(
+    const RedeemRule &rule,
+    const PluginConfig &snap,
+    const std::string &user_name,
+    const std::string &user_input,
+    bool is_test
+) {
+    if (detect_effect_kind(rule) == EffectKind::EmoteRain) {
+        const std::string rain_in = (is_test && trim_ascii(user_input).empty())
+            ? std::string("/default-emote.png")
+            : user_input;
+        g_emote_rain.trigger_rain_async(
+            rain_in,
+            snap.broadcaster_id,
+            snap.client_id,
+            snap.access_token,
+            rule.emote_rain_count,
+            rule.duration_sec,
+            rule.emote_rain_size
+        );
+    } else {
+        g_executor.enqueue_rule(rule, user_name, user_input, is_test);
+    }
+}
+
+static void trigger_rule(
+    const RedeemRule &rule,
+    const PluginConfig &snap,
+    const std::string &user_name,
+    const std::string &user_input,
+    bool is_test,
+    const std::string &source_tag
+) {
+    EffectKind k = detect_effect_kind(rule);
+    if (k == EffectKind::ToggleAll) {
+        auto chosen = collect_meta_candidates(snap, true);
+        if (chosen.empty()) {
+            log_both(source_tag + " -> no enabled & configured effects found to toggle!");
+            return;
+        }
+        if (rule.mode == TriggerMode::Toggle) {
+            bool turn_on = true;
+            {
+                std::lock_guard<std::mutex> lk(g_meta_mu);
+                g_toggle_all_active = !g_toggle_all_active;
+                turn_on = g_toggle_all_active;
+            }
+            for (const auto &cand : chosen) {
+                if (detect_effect_kind(cand) == EffectKind::EmoteRain) {
+                    if (turn_on) {
+                        const std::string rain_in = (is_test && trim_ascii(user_input).empty())
+                            ? std::string("/default-emote.png")
+                            : user_input;
+                        g_emote_rain.trigger_rain_async(rain_in, snap.broadcaster_id, snap.client_id, snap.access_token, cand.emote_rain_count, cand.duration_sec, cand.emote_rain_size);
+                    }
+                } else if (turn_on) {
+                    g_executor.force_on_rule(cand, user_name, user_input);
+                } else {
+                    g_executor.force_off_rule(cand);
+                }
+            }
+            log_both(source_tag + " -> toggled ALL " + std::to_string(chosen.size()) + " effect(s) " + (turn_on ? "ON!" : "OFF!"));
+        } else {
+            for (const auto &cand : chosen) {
+                RedeemRule run_r = cand;
+                if (run_r.mode == TriggerMode::Toggle) {
+                    run_r.mode = TriggerMode::TimedBurst;
+                    run_r.duration_sec = rule.duration_sec;
+                }
+                trigger_single_concrete_rule(run_r, snap, user_name, user_input, is_test);
+            }
+            log_both(source_tag + " -> triggered ALL " + std::to_string(chosen.size()) + " effect(s) at once!");
+        }
+        return;
+    }
+
+    if (k == EffectKind::RandomEffect) {
+        auto candidates = collect_meta_candidates(snap, false);
+        if (candidates.empty()) {
+            log_both(source_tag + " -> no enabled & configured effects found to roll!");
+            return;
+        }
+        auto rng = make_meta_rng();
+        std::uniform_int_distribution<size_t> dist(0, candidates.size() - 1);
+        size_t idx = dist(rng);
+        {
+            std::lock_guard<std::mutex> lk(g_meta_mu);
+            if (candidates.size() > 1) {
+                for (int tries = 0; tries < 4; ++tries) {
+                    if (to_lower_ascii(candidates[idx].reward_title) != to_lower_ascii(g_last_random_title)) break;
+                    idx = dist(rng);
+                }
+            }
+            g_last_random_title = candidates[idx].reward_title;
+        }
+        RedeemRule run_r = candidates[idx];
+        if (rule.mode == TriggerMode::Toggle) {
+            run_r.mode = TriggerMode::Toggle;
+        } else if (run_r.mode == TriggerMode::Toggle) {
+            run_r.mode = TriggerMode::TimedBurst;
+            run_r.duration_sec = rule.duration_sec;
+        }
+        trigger_single_concrete_rule(run_r, snap, user_name, user_input, is_test);
+        log_both(source_tag + " -> randomly rolled '" + run_r.reward_title + "'!");
+        return;
+    }
+
+    trigger_single_concrete_rule(rule, snap, user_name, user_input, is_test);
+    log_both(source_tag + " -> triggered '" + (k == EffectKind::EmoteRain ? std::string("Emote Rain") : rule.filter_name) + "'");
+}
+
 static void handle_redemption(const RedemptionEvent &ev) {
     PluginConfig snap;
     {
@@ -327,29 +508,13 @@ static void handle_redemption(const RedemptionEvent &ev) {
         snap = g_cfg;
     }
 
+    std::string tag = "Redeem '" + ev.reward_title + "' by " + ev.user_name +
+                      (ev.user_input.empty() ? "" : (" (\"" + ev.user_input + "\")"));
     int matched = 0;
     for (const auto &rule : snap.rules) {
         if (reward_matches(rule, ev.reward_title)) {
             ++matched;
-            if (detect_effect_kind(rule) == EffectKind::EmoteRain) {
-                g_emote_rain.trigger_rain_async(
-                    ev.user_input,
-                    snap.broadcaster_id,
-                    snap.client_id,
-                    snap.access_token,
-                    rule.emote_rain_count,
-                    rule.duration_sec,
-                    rule.emote_rain_size
-                );
-                log_both("Redeem '" + ev.reward_title + "' by " + ev.user_name +
-                         (ev.user_input.empty() ? "" : (" (\"" + ev.user_input + "\")")) +
-                         " -> triggered Emote Rain");
-            } else {
-                g_executor.enqueue_rule(rule, ev.user_name, ev.user_input);
-                log_both("Redeem '" + ev.reward_title + "' by " + ev.user_name +
-                         (ev.user_input.empty() ? "" : (" (\"" + ev.user_input + "\")")) +
-                         " -> triggered '" + rule.filter_name + "'");
-            }
+            trigger_rule(rule, snap, ev.user_name, ev.user_input, false, tag);
         }
     }
     if (matched == 0) {
@@ -366,30 +531,14 @@ static void handle_cheer(const CheerEvent &ev) {
 
     std::string who = ev.user_name.empty() ? (ev.is_anonymous ? "Anonymous" : "Cheerer") : ev.user_name;
     std::string clean_msg = strip_cheer_tokens(ev.message);
+    std::string tag = "Cheer " + std::to_string(ev.bits) + " bits by " + who +
+                      (clean_msg.empty() ? "" : (" (\"" + clean_msg + "\")"));
 
     int matched = 0;
     for (const auto &rule : snap.rules) {
         if (bits_matches(rule, ev.bits)) {
             ++matched;
-            if (detect_effect_kind(rule) == EffectKind::EmoteRain) {
-                g_emote_rain.trigger_rain_async(
-                    clean_msg,
-                    snap.broadcaster_id,
-                    snap.client_id,
-                    snap.access_token,
-                    rule.emote_rain_count,
-                    rule.duration_sec,
-                    rule.emote_rain_size
-                );
-                log_both("Cheer " + std::to_string(ev.bits) + " bits by " + who +
-                         (clean_msg.empty() ? "" : (" (\"" + clean_msg + "\")")) +
-                         " -> triggered Emote Rain ('" + rule.reward_title + "')");
-            } else {
-                g_executor.enqueue_rule(rule, who, clean_msg);
-                log_both("Cheer " + std::to_string(ev.bits) + " bits by " + who +
-                         (clean_msg.empty() ? "" : (" (\"" + clean_msg + "\")")) +
-                         " -> triggered '" + rule.reward_title + "'");
-            }
+            trigger_rule(rule, snap, who, clean_msg, false, tag);
         }
     }
     if (matched == 0) {
@@ -449,17 +598,19 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
 
     g_executor.start(
         [](const std::string &m) { log_both(m); },
-        [](bool active, const std::string &initial_text, const std::string &mic_device) {
+        [](bool active, const std::string &, const std::string &mic_device) {
             if (active) {
-                std::string intro = trim_ascii(initial_text);
-                if (intro.empty() || intro == "W SPEED") intro = "LOCKED IN";
-                g_emote_rain.push_boss_caption(intro, false, true);
+                // Keep captions hidden until real speech is transcribed (never show placeholder text)
+                g_emote_rain.push_boss_caption("", false, false);
                 g_captioner.start(
                     mic_device,
                     [](const std::string &txt, bool is_final) {
-                        g_emote_rain.push_boss_caption(txt, is_final, true);
-                        if (is_final) {
-                            log_both("Live Captions: \"" + txt + "\"");
+                        std::string clean = trim_ascii(txt);
+                        if (!clean.empty()) {
+                            g_emote_rain.push_boss_caption(clean, is_final, true);
+                        }
+                        if (is_final && !clean.empty()) {
+                            log_both("Live Captions: \"" + clean + "\"");
                         }
                     },
                     [](const std::string &m) { log_both(m); }
@@ -542,17 +693,12 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
         fetch_rewards_async();
     };
     ui_cb.test_rule = [](const RedeemRule &r) {
-        log_both("Manual test trigger: '" + r.reward_title + "'");
-        if (detect_effect_kind(r) == EffectKind::EmoteRain) {
-            PluginConfig snap;
-            {
-                std::lock_guard<std::mutex> lk(g_cfg_mu);
-                snap = g_cfg;
-            }
-            g_emote_rain.trigger_rain_async("KEKW", snap.broadcaster_id, snap.client_id, snap.access_token, r.emote_rain_count, r.duration_sec, r.emote_rain_size);
-        } else {
-            g_executor.enqueue_rule(r, "TestViewer", "W SPEED", true);
+        PluginConfig snap;
+        {
+            std::lock_guard<std::mutex> lk(g_cfg_mu);
+            snap = g_cfg;
         }
+        trigger_rule(r, snap, "TestViewer", "", true, "Manual test trigger '" + r.reward_title + "'");
     };
     ui_cb.create_twitch_reward = [](const RedeemRule &r) {
         create_single_reward_async(r);
@@ -563,7 +709,20 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
     ui_init(std::move(ui_cb));
 
     if (obs_already_loaded) {
+        {
+            std::vector<RedeemRule> rules_snap;
+            {
+                std::lock_guard<std::mutex> lk(g_cfg_mu);
+                rules_snap = g_cfg.rules;
+            }
+            ObsExecutor::reset_all_managed_filters_off(rules_snap);
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_meta_mu);
+            g_toggle_all_active = false;
+        }
         ObsExecutor::reload_all_shadertastic_filters(log_both);
+        ObsExecutor::refresh_redeemfx_browser_sources(log_both);
         auto_connect_if_enabled();
     }
     return true;
@@ -571,12 +730,16 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
 
 OBS_MODULE_EXPORT void redeemfx_core_on_frontend_finished_loading(void) {
     {
+        std::lock_guard<std::mutex> lk(g_meta_mu);
+        g_toggle_all_active = false;
+    }
+    {
         std::vector<RedeemRule> rules_snap;
         {
             std::lock_guard<std::mutex> lk(g_cfg_mu);
             rules_snap = g_cfg.rules;
         }
-        // Ensure no timed filter (Laser Eyes, W Speed, Phonk, Thunder, Pitch) stays stuck ON from a previous OBS session
+        // Ensure no timed filter or media source stays stuck ON / auto-plays from a previous OBS session
         ObsExecutor::reset_all_managed_filters_off(rules_snap);
     }
     auto_connect_if_enabled();

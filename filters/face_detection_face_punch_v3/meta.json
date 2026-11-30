@@ -1,0 +1,105 @@
+{
+  "about": {
+    "author_name": "RedeemFX",
+    "author_url": "https://github.com/xurei/shadertastic",
+    "description": "Face-tracked camera & face deformation synced to the real Glove Knock punch video: eye squints, elastic impact recoil, progressive swollen puffed cheeks, rosy bruise blush & camera shake."
+  },
+  "revision": 2,
+  "metafileVersion": 1,
+  "label": "[Face Tracking] Face Punch",
+  "steps": 1,
+  "parameters": [
+    {
+      "type": "facetracking",
+      "name": "fd",
+      "use_preraster": false,
+      "reset_on_face_lost": {
+        "prompt": true,
+        "default": false
+      }
+    },
+    {
+      "name": "effect_time",
+      "label": "Effect Time",
+      "type": "time",
+      "reset_on_show": true,
+      "speed": {
+        "show_ui": false,
+        "default": 1.0
+      }
+    },
+    {
+      "name": "punch_video_source",
+      "label": "Punch Gloves Video Source",
+      "type": "source",
+      "description": "Hidden OBS Media Source ('Face Punch Video') tracked dynamically to the streamer's face."
+    },
+    {
+      "name": "punch_group",
+      "label": "Face Deformation & Gloves Settings",
+      "type": "group",
+      "parameters": [
+        {
+          "name": "gloves_scale",
+          "label": "Gloves Size Scale",
+          "type": "float",
+          "slider": true,
+          "min": 0.5,
+          "max": 1.8,
+          "default": 1.0,
+          "step": 0.05
+        },
+        {
+          "name": "gloves_y_offset",
+          "label": "Gloves Vertical Offset",
+          "type": "float",
+          "slider": true,
+          "min": -0.35,
+          "max": 0.35,
+          "default": 0.0,
+          "step": 0.01
+        },
+        {
+          "name": "deform_strength",
+          "label": "Impact Squash & Push",
+          "type": "float",
+          "slider": true,
+          "min": 0.2,
+          "max": 2.5,
+          "default": 1.45,
+          "step": 0.05
+        },
+        {
+          "name": "swell_strength",
+          "label": "Cheek & Eye Swell Buildup",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.5,
+          "default": 1.30,
+          "step": 0.05
+        },
+        {
+          "name": "blush_intensity",
+          "label": "Swollen Blush & Bruise",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 1.5,
+          "default": 0.75,
+          "step": 0.05
+        },
+        {
+          "name": "shake_strength",
+          "label": "Camera Impact Shake",
+          "type": "float",
+          "slider": true,
+          "min": 0.0,
+          "max": 2.0,
+          "default": 1.0,
+          "step": 0.05
+        }
+      ]
+    }
+  ]
+}

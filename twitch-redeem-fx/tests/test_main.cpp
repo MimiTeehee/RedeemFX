@@ -1,6 +1,7 @@
 #include "../src/config.h"
 #include "../src/emote_rain.h"
 #include "../src/mini_json.h"
+#include "../src/punch_sfx_mixer.h"
 #include "../src/twitch_eventsub.h"
 #include "../src/twitch_http.h"
 #include "../src/win_util.h"
@@ -8,6 +9,7 @@
 #include <winhttp.h>
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -63,7 +65,7 @@ int main() {
         CHECK(load_config_file(tmp_path, loaded));
         CHECK(loaded.client_id == "abc123client");
         CHECK(loaded.broadcaster_login == "crownie_lol");
-        CHECK(loaded.rules.size() == 11);
+        CHECK(loaded.rules.size() == 15);
         CHECK(loaded.rules[0].reward_title == "W Speed");
         CHECK(loaded.rules[0].bits_amount == 100);
         CHECK(loaded.rules[0].target_source == "Main Scene");
@@ -90,6 +92,11 @@ int main() {
         CHECK(loaded.rules[8].require_viewer_text == true);
         CHECK(loaded.rules[9].reward_title == "Boss Edit");
         CHECK(loaded.rules[10].reward_title == "Musor Drop");
+        CHECK(loaded.rules[11].reward_title == "Tomato Splat");
+        CHECK(loaded.rules[12].reward_title == "Face Punch");
+        CHECK(loaded.rules[12].duration_sec == 5.4);
+        CHECK(loaded.rules[13].reward_title == "All Effects");
+        CHECK(loaded.rules[14].reward_title == "Random Effect");
         CHECK(detect_effect_kind(loaded.rules[0]) == EffectKind::WSpeed);
         CHECK(detect_effect_kind(loaded.rules[1]) == EffectKind::LaserEyes);
         CHECK(detect_effect_kind(loaded.rules[2]) == EffectKind::PhonkEdit);
@@ -101,6 +108,18 @@ int main() {
         CHECK(detect_effect_kind(loaded.rules[8]) == EffectKind::EmoteRain);
         CHECK(detect_effect_kind(loaded.rules[9]) == EffectKind::BossEdit);
         CHECK(detect_effect_kind(loaded.rules[10]) == EffectKind::MusorDrop);
+        CHECK(detect_effect_kind(loaded.rules[11]) == EffectKind::TomatoSplat);
+        CHECK(detect_effect_kind(loaded.rules[12]) == EffectKind::FacePunch);
+        CHECK(detect_effect_kind(loaded.rules[13]) == EffectKind::ToggleAll);
+        CHECK(detect_effect_kind(loaded.rules[14]) == EffectKind::RandomEffect);
+        {
+            RedeemRule chaos;
+            chaos.reward_title = "Chaos Mode";
+            CHECK(detect_effect_kind(chaos) == EffectKind::ToggleAll);
+            RedeemRule roul;
+            roul.reward_title = "Wheel Roulette";
+            CHECK(detect_effect_kind(roul) == EffectKind::RandomEffect);
+        }
         CHECK(!render_text_template(loaded.rules[2], "SpeedFan", "").empty());
 
         CHECK(reward_matches(loaded.rules[0], "w speed"));
@@ -267,15 +286,16 @@ int main() {
         CHECK(urls[1].find("/2x.webp") != std::string::npos);
         std::cout << "[PASS] Live 7TV/BTTV Emote Rain resolver (" << urls.size() << " emotes: " << urls[0] << " + " << urls[1] << ")\n";
 
-        auto local_get = [](const std::string &path, int &out_status, std::string &out_ctype, std::string &out_acao, std::string &out_body) -> bool {
+        int test_port = 0;
+        auto local_get = [&test_port](const std::string &path, int &out_status, std::string &out_ctype, std::string &out_acao, std::string &out_body) -> bool {
             out_status = 0;
             out_ctype.clear();
             out_acao.clear();
             out_body.clear();
             HINTERNET hS = WinHttpOpen(L"RedeemFXTest/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
             if (!hS) return false;
-            WinHttpSetTimeouts(hS, 4000, 4000, 8000, 8000);
-            HINTERNET hC = WinHttpConnect(hS, L"127.0.0.1", static_cast<INTERNET_PORT>(EMOTE_RAIN_PORT), 0);
+            WinHttpSetTimeouts(hS, 4000, 4000, 8000, 15000);
+            HINTERNET hC = WinHttpConnect(hS, L"127.0.0.1", static_cast<INTERNET_PORT>(test_port), 0);
             if (!hC) { WinHttpCloseHandle(hS); return false; }
             std::wstring wp = utf8_to_wide(path);
             HINTERNET hR = WinHttpOpenRequest(hC, L"GET", wp.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
@@ -314,7 +334,16 @@ int main() {
             return ok != FALSE;
         };
 
-        svc.start([](const std::string &) {});
+        // Default Emote Rain test image resolution
+        {
+            std::vector<std::string> dm;
+            auto durls = svc.resolve_emote_urls_sync("/default-emote.png", "", "", "", &dm);
+            CHECK(durls.size() == 1 && durls[0] == "/default-emote.png");
+        }
+
+        svc.start([](const std::string &) {}, 0);
+        test_port = svc.bound_port();
+        CHECK(test_port > 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
         int st = 0;
@@ -323,16 +352,29 @@ int main() {
         CHECK(st == 200);
         CHECK(body.find("<canvas id=\"stage\"") != std::string::npos);
         CHECK(body.find("ImageDecoder") != std::string::npos);
+        CHECK(body.find("createElement('canvas')") != std::string::npos);
+        CHECK(body.find("decoder.completed") != std::string::npos);
+        CHECK(body.find("isContextLost") != std::string::npos);
+        CHECK(body.find("contextlost") != std::string::npos);
+        CHECK(body.find("setTransform") != std::string::npos);
+        CHECK(body.find("createImageBitmap") == std::string::npos);
         CHECK(body.find("drop-shadow") == std::string::npos);
         CHECK(body.find("will-change") == std::string::npos);
 
-        // Animated 7TV emote proxy fetch test (:tf: or animated CatJam/KEKW on BTTV)
-        std::string anim_bttv = "https://cdn.betterttv.net/emote/5f1b0186cf6d2144653d2970/2x.webp";
+        // Animated 7TV catJAM & BTTV SourPls (3MB+) proxy fetch tests
+        std::string anim_7tv = "https://cdn.7tv.app/emote/01F6MQ33FG000FFJ97ZB8MWV52/2x.webp";
+        CHECK(local_get("/emote-proxy?u=" + url_encode(anim_7tv), st, ctype, acao, body));
+        CHECK(st == 200);
+        CHECK(to_lower_ascii(ctype).find("image/webp") != std::string::npos);
+        CHECK(acao == "*");
+        CHECK(body.size() > 10000);
+
+        std::string anim_bttv = "https://cdn.betterttv.net/emote/566ca38765dbbdab32ec0560/2x.webp";
         CHECK(local_get("/emote-proxy?u=" + url_encode(anim_bttv), st, ctype, acao, body));
         CHECK(st == 200);
         CHECK(to_lower_ascii(ctype).find("image/webp") != std::string::npos);
         CHECK(acao == "*");
-        CHECK(body.size() > 1000);
+        CHECK(body.size() > 2000000); // > 2 MB (492-frame animated SourPls)
 
         // Cache hit second fetch
         std::string body2;
@@ -347,8 +389,61 @@ int main() {
         CHECK(local_get("/favicon.ico", st, ctype, acao, body));
         CHECK(st == 204);
 
+        CHECK(local_get("/default-emote.png", st, ctype, acao, body));
+        CHECK(st == 200);
+        CHECK(to_lower_ascii(ctype).find("image/png") != std::string::npos);
+        CHECK(acao == "*");
+        CHECK(body.size() == 14534);
+        CHECK(body.size() >= 4 && static_cast<unsigned char>(body[0]) == 0x89 && body[1] == 'P' && body[2] == 'N' && body[3] == 'G');
+
+        CHECK(local_get("/boss-edit", st, ctype, acao, body));
+        CHECK(st == 200);
+        CHECK(body.find("wrap.classList.remove('visible')") != std::string::npos);
+
         svc.stop();
         std::cout << "[PASS] Live Emote Rain canvas HTML & same-origin WebP proxy\n";
+    }
+
+    // 9. Randomized + pitch-shifted punch SFX WAV mixer
+    {
+        auto find_sfx = [](const char *name) -> std::string {
+            for (std::string cand : { std::string("z:/wuh/") + name, std::string(name), std::string("../../") + name }) {
+                if (std::filesystem::exists(cand)) return cand;
+            }
+            return {};
+        };
+        std::string sfx1 = find_sfx("punch_sfx_1.wav");
+        std::string sfx2 = find_sfx("punch_sfx_2.wav");
+        CHECK(!sfx1.empty() && !sfx2.empty());
+
+        auto tmp_dir = std::filesystem::temp_directory_path();
+        std::string mix_a = (tmp_dir / "test_punch_mix_a.wav").string();
+        std::string mix_b = (tmp_dir / "test_punch_mix_b.wav").string();
+        CHECK(build_randomized_punch_mix_wav({ sfx1, sfx2 }, mix_a));
+        CHECK(build_randomized_punch_mix_wav({ sfx1, sfx2 }, mix_b));
+
+        std::vector<float> lr_a, lr_b;
+        int sr_a = 0, sr_b = 0;
+        CHECK(load_pcm16_wav_stereo(mix_a, lr_a, sr_a));
+        CHECK(load_pcm16_wav_stereo(mix_b, lr_b, sr_b));
+        CHECK(sr_a == 44100 && sr_b == 44100);
+        CHECK(lr_a.size() >= 44100u * 5u * 2u);
+        CHECK(lr_a.size() == lr_b.size());
+
+        float peak_a = 0.0f;
+        bool differs = false;
+        for (size_t i = 0; i < lr_a.size(); ++i) {
+            float av = std::fabs(lr_a[i]);
+            if (av > peak_a) peak_a = av;
+            if (std::fabs(lr_a[i] - lr_b[i]) > 1e-3f) differs = true;
+        }
+        CHECK(peak_a > 0.25f);
+        CHECK(differs);
+
+        std::error_code ec;
+        std::filesystem::remove(mix_a, ec);
+        std::filesystem::remove(mix_b, ec);
+        std::cout << "[PASS] Randomized & pitch-shifted punch SFX WAV mixer (peak=" << peak_a << ")\n";
     }
 
     std::cout << "\nALL TESTS PASSED!\n";

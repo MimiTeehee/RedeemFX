@@ -16,7 +16,8 @@ $ShaderPacks = @(
     @{ Src = Join-Path $RepoRoot "filters\face_detection_overdrive_laser_eyes"; Dst = Join-Path $RepoRoot "face_detection_overdrive_laser_eyes.filter.shadertastic" },
     @{ Src = Join-Path $RepoRoot "filters\phonk_edit";                          Dst = Join-Path $RepoRoot "phonk_edit.filter.shadertastic" },
     @{ Src = Join-Path $RepoRoot "filters\face_detection_thunder_aura";         Dst = Join-Path $RepoRoot "face_detection_thunder_aura.filter.shadertastic" },
-    @{ Src = Join-Path $RepoRoot "filters\boss_tiktok_edit";                    Dst = Join-Path $RepoRoot "boss_tiktok_edit.filter.shadertastic" }
+    @{ Src = Join-Path $RepoRoot "filters\boss_tiktok_edit";                    Dst = Join-Path $RepoRoot "boss_tiktok_edit.filter.shadertastic" },
+    @{ Src = Join-Path $RepoRoot "filters\face_detection_face_punch_v3";        Dst = Join-Path $RepoRoot "face_detection_face_punch_v3.filter.shadertastic" }
 )
 foreach ($sp in $ShaderPacks) {
     if (Test-Path $sp.Src) {
@@ -50,10 +51,13 @@ EXPORTS
     obs_source_get_unversioned_id
     obs_source_get_output_flags
     obs_source_is_group
+    obs_source_active
+    obs_source_showing
     obs_source_get_width
     obs_source_get_height
     obs_source_get_filter_by_name
     obs_source_filter_add
+    obs_source_filter_remove
     obs_source_enum_filters
     obs_source_set_enabled
     obs_source_enabled
@@ -73,6 +77,8 @@ EXPORTS
     obs_sceneitem_set_bounds_alignment
     obs_sceneitem_get_alignment
     obs_sceneitem_get_crop
+    obs_sceneitem_get_box_transform
+    obs_sceneitem_get_rot
     obs_source_media_restart
     obs_source_media_stop
     obs_source_get_volume
@@ -81,6 +87,7 @@ EXPORTS
     obs_source_get_settings
     obs_source_update
     obs_data_set_string
+    obs_data_get_string
     obs_data_set_int
     obs_data_set_double
     obs_data_get_double
