@@ -101,6 +101,16 @@ int main() {
         CHECK(loaded.rules[14].reward_title == "Random Effect");
         CHECK(loaded.rules[15].reward_title == "8kbps Mic");
         CHECK(loaded.rules[15].bitrate_kbps == 8.0);
+        CHECK(loaded.rules[0].max_queue_size == 5);
+        CHECK(loaded.rules[0].cooldown_sec == 210);
+        CHECK(loaded.rules[3].max_queue_size == 5);
+        CHECK(loaded.rules[4].max_queue_size == 5);
+        CHECK(loaded.rules[6].max_queue_size == 0);
+        CHECK(loaded.rules[8].max_queue_size == 0);
+        CHECK(loaded.rules[10].max_queue_size == 5);
+        CHECK(loaded.rules[11].max_queue_size == 0);
+        CHECK(loaded.rules[12].max_queue_size == 5);
+        CHECK(loaded.rules[15].max_queue_size == 5);
         CHECK(detect_effect_kind(loaded.rules[0]) == EffectKind::WSpeed);
         CHECK(detect_effect_kind(loaded.rules[1]) == EffectKind::LaserEyes);
         CHECK(detect_effect_kind(loaded.rules[2]) == EffectKind::PhonkEdit);
@@ -132,11 +142,30 @@ int main() {
             PluginConfig custom = make_default_config();
             custom.rules[4].pitch_semitones = 7.5;
             custom.rules[15].bitrate_kbps = 6.0;
+            custom.rules[3].max_queue_size = 0; // explicitly disabled queue cap should remain 0
+            custom.rules[10].max_queue_size = 7;
+            custom.rules[10].cooldown_sec = 240;
             CHECK(save_config_file(tmp_path, custom));
             PluginConfig custom_loaded;
             CHECK(load_config_file(tmp_path, custom_loaded));
             CHECK(custom_loaded.rules[4].pitch_semitones == 7.5);
             CHECK(custom_loaded.rules[15].bitrate_kbps == 6.0);
+            CHECK(custom_loaded.rules[3].max_queue_size == 0);
+            CHECK(custom_loaded.rules[10].max_queue_size == 7);
+            CHECK(custom_loaded.rules[10].cooldown_sec == 240);
+
+            // Legacy JSON without max_queue_size / cooldown_sec auto-migrates defaults
+            const char *legacy_json = R"JSON({"rules":[{"reward_title":"Audio Wobble","filter_name":"[RedeemFX] Audio Wobble (Pitch LFO)","duration_sec":15.0},{"reward_title":"Tomato Splat","filter_name":"Tomato Splat Video","duration_sec":7.8}]})JSON";
+            std::FILE *fp = nullptr;
+            CHECK(fopen_s(&fp, tmp_path.c_str(), "wb") == 0 && fp != nullptr);
+            std::fwrite(legacy_json, 1, std::strlen(legacy_json), fp);
+            std::fclose(fp);
+            PluginConfig legacy_loaded;
+            CHECK(load_config_file(tmp_path, legacy_loaded));
+            CHECK(legacy_loaded.rules.size() == 2);
+            CHECK(legacy_loaded.rules[0].max_queue_size == 5);
+            CHECK(legacy_loaded.rules[0].cooldown_sec == 210);
+            CHECK(legacy_loaded.rules[1].max_queue_size == 0);
         }
         CHECK(!render_text_template(loaded.rules[2], "SpeedFan", "").empty());
 
@@ -352,11 +381,19 @@ int main() {
             return ok != FALSE;
         };
 
-        // Default Emote Rain test image resolution
+        // Default Emote Rain test image resolution & mode randomization checks
         {
             std::vector<std::string> dm;
             auto durls = svc.resolve_emote_urls_sync("/default-emote.png", "", "", "", &dm);
             CHECK(durls.size() == 1 && durls[0] == "/default-emote.png");
+
+            std::string prev = "rain";
+            for (int i = 0; i < 12; ++i) {
+                std::string m = EmoteRainService::pick_animation_mode(prev);
+                CHECK(m == "rain" || m == "burst" || m == "fountain" || m == "cannon" || m == "bounce");
+                CHECK(m != prev);
+                prev = m;
+            }
         }
 
         svc.start([](const std::string &) {}, 0);
@@ -369,9 +406,14 @@ int main() {
         CHECK(local_get("/emote-rain", st, ctype, acao, body));
         CHECK(st == 200);
         CHECK(body.find("<canvas id=\"stage\"") != std::string::npos);
+        CHECK(body.find("PAGE_VERSION = 5") != std::string::npos);
         CHECK(body.find("ImageDecoder") != std::string::npos);
         CHECK(body.find("createElement('canvas')") != std::string::npos);
         CHECK(body.find("decoder.completed") != std::string::npos);
+        CHECK(body.find("mode === 'burst'") != std::string::npos);
+        CHECK(body.find("mode === 'fountain'") != std::string::npos);
+        CHECK(body.find("mode === 'cannon'") != std::string::npos);
+        CHECK(body.find("mode === 'bounce'") != std::string::npos);
         CHECK(body.find("isContextLost") != std::string::npos);
         CHECK(body.find("contextlost") != std::string::npos);
         CHECK(body.find("setTransform") != std::string::npos);

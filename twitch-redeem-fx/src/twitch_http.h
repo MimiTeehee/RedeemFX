@@ -74,6 +74,17 @@ bool twitch_create_custom_reward(
     std::string &err
 );
 
+bool twitch_set_custom_reward_paused(
+    const std::string &client_id,
+    const std::string &access_token,
+    const std::string &broadcaster_id,
+    const std::string &reward_id,
+    bool paused,
+    int &out_status,
+    std::string &err,
+    int timeout_ms = 10000
+);
+
 bool twitch_subscribe_redemptions(
     const std::string &client_id,
     const std::string &access_token,

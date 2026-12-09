@@ -68,7 +68,7 @@ constexpr COLORREF CREF_LABEL   = RGB(0xFF, 0xFF, 0xFF);
 constexpr COLORREF CREF_LOG_TXT = RGB(0xD1, 0xD1, 0xD6);
 
 constexpr int WIN_W = 860;
-constexpr int WIN_H = 648;
+constexpr int WIN_H = 694;
 constexpr int SIDEBAR_W = 232;
 
 enum ActivePage : int {
@@ -118,9 +118,11 @@ enum ControlIds : int {
     IDC_EDT_BOUNCE_SPD   = 1126,
     IDC_EDT_RAIN_COUNT   = 1129,
     IDC_EDT_RAIN_SIZE    = 1130,
-    IDC_PKR_BOSS_MIC     = 1131,
-    IDC_EDT_PITCH_SEMITONES = 1132,
+    IDC_PKR_BOSS_MIC        = 1131,
+    IDC_EDT_PITCH_SEMITONES = 1134,
     IDC_EDT_BITRATE_KBPS    = 1133,
+    IDC_EDT_MAX_QUEUE       = 1135,
+    IDC_EDT_COOLDOWN_SEC    = 1136,
 
     // Rule Editor bottom bar
     IDC_BTN_SAVE_RULE    = 1117,
@@ -188,6 +190,7 @@ bool        g_ed_auto_connect    = true;
 
 // Dynamic y-positions for Rule Editor cards (so layout adapts seamlessly)
 int g_y_trigger_row = 250;
+int g_y_queue_row   = 296;
 int g_y_card3       = 334;
 
 ObsSourceLists g_cached_sources;
@@ -584,6 +587,7 @@ static void update_page_visibility(HWND hwnd) {
     bool is_scene_fx = is_wspeed || is_phonk || is_boss;
     bool is_generic = p0 && (kind == EffectKind::Generic);
     bool is_timed   = p0 && (g_ed_mode == TriggerMode::TimedBurst || is_rain || is_musor || is_tomato);
+    bool has_queue_row = p0 && is_timed && !is_rain && !is_tomato && !is_meta;
 
     // Card 1: Twitch Trigger (y = 82..174)
     show_ctrl(hwnd, IDC_TOG_ENABLED,     p0);
@@ -601,12 +605,10 @@ static void update_page_visibility(HWND hwnd) {
             show_ctrl(hwnd, IDC_PKR_SOURCE, false);
             show_ctrl(hwnd, IDC_PKR_FILTER, false);
             g_y_trigger_row = 250;
-            g_y_card3       = 332;
         } else {
             place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 257, 424, 32, true);
             show_ctrl(hwnd, IDC_PKR_FILTER, false);
             g_y_trigger_row = 296;
-            g_y_card3       = 378;
         }
     } else if (is_tomato) {
         // 3-row Card 2: Row 1 Apply to All Scenes, Row 2 Optional Webcam, Row 3 Duration
@@ -614,43 +616,43 @@ static void update_page_visibility(HWND hwnd) {
         place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 257, 424, 32, true);
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 296;
-        g_y_card3       = 378;
     } else if (is_rain || is_musor) {
         // 2-row Card 2: Row 1 Apply to All Scenes, Row 2 Duration
         place_ctrl(hwnd, IDC_TOG_ALL_SCENES, 774, 214, 46, 26, true);
         show_ctrl(hwnd, IDC_PKR_SOURCE, false);
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 250;
-        g_y_card3       = 332;
     } else if (is_meta) {
         // 1-row Card 2: Trigger / Duration only
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         show_ctrl(hwnd, IDC_PKR_SOURCE, false);
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 204;
-        g_y_card3       = 286;
     } else if (is_wobble || is_octave || is_lowbr || is_bounce) {
         // 2-row Card 2: Row 1 Source (Audio or Webcam), Row 2 Trigger
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 211, 424, 32, true);
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
         g_y_trigger_row = 250;
-        g_y_card3       = 332;
     } else if (p0) {
         // Laser Eyes, HASAN, Face Punch & Generic: Row 1 Source, Row 2 Filter, Row 3 Trigger
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         place_ctrl(hwnd, IDC_PKR_SOURCE, 396, 211, 424, 32, true);
         place_ctrl(hwnd, IDC_PKR_FILTER, 396, 257, 424, 32, true);
         g_y_trigger_row = 296;
-        g_y_card3       = 378;
     } else {
         show_ctrl(hwnd, IDC_TOG_ALL_SCENES, false);
         show_ctrl(hwnd, IDC_PKR_SOURCE, false);
         show_ctrl(hwnd, IDC_PKR_FILTER, false);
     }
 
-    place_ctrl(hwnd, IDC_SEG_MODE,     396, g_y_trigger_row + 7,  196, 32, p0 && !is_rain && !is_musor && !is_tomato);
-    place_ctrl(hwnd, IDC_EDT_DURATION, (is_rain || is_musor || is_tomato) ? 406 : 728, g_y_trigger_row + 13, 82, 20, is_timed);
+    g_y_queue_row = g_y_trigger_row + 46;
+    g_y_card3     = has_queue_row ? (g_y_queue_row + 82) : (g_y_trigger_row + 82);
+
+    place_ctrl(hwnd, IDC_SEG_MODE,         396, g_y_trigger_row + 7,  196, 32, p0 && !is_rain && !is_musor && !is_tomato);
+    place_ctrl(hwnd, IDC_EDT_DURATION,     (is_rain || is_musor || is_tomato) ? 406 : 728, g_y_trigger_row + 13, 82, 20, is_timed);
+    place_ctrl(hwnd, IDC_EDT_MAX_QUEUE,    406, g_y_queue_row + 13, 82, 20, has_queue_row);
+    place_ctrl(hwnd, IDC_EDT_COOLDOWN_SEC, 728, g_y_queue_row + 13, 82, 20, has_queue_row);
 
     // Card 3: Adaptive Effect Settings (starts at g_y_card3)
     place_ctrl(hwnd, IDC_SEG_LASER_GAIN,   396, g_y_card3 + 7,   260, 32, is_laser);
@@ -810,6 +812,8 @@ static void load_rule_into_editor(HWND hwnd, int idx) {
 
     set_ctrl_text(hwnd, IDC_EDT_RAIN_COUNT, std::to_string((std::clamp)(r.emote_rain_count > 0 ? r.emote_rain_count : 65, 10, 180)));
     set_ctrl_text(hwnd, IDC_EDT_RAIN_SIZE,  std::to_string((std::clamp)(r.emote_rain_size > 0 ? r.emote_rain_size : 96, 40, 200)));
+    set_ctrl_text(hwnd, IDC_EDT_MAX_QUEUE,    std::to_string((std::clamp)(r.max_queue_size, 0, 50)));
+    set_ctrl_text(hwnd, IDC_EDT_COOLDOWN_SEC, std::to_string((std::clamp)(r.cooldown_sec, 0, 3600)));
 
     refresh_obs_caches();
     g_active_page = PAGE_RULE;
@@ -830,6 +834,10 @@ static RedeemRule collect_rule_from_editor(HWND hwnd) {
     r.mode          = g_ed_mode;
     double dur = std::atof(get_ctrl_text(hwnd, IDC_EDT_DURATION).c_str());
     r.duration_sec  = dur >= 0.2 ? dur : 4.35;
+    int max_q = std::atoi(get_ctrl_text(hwnd, IDC_EDT_MAX_QUEUE).c_str());
+    r.max_queue_size = (std::clamp)(max_q, 0, 50);
+    int cd_sec = std::atoi(get_ctrl_text(hwnd, IDC_EDT_COOLDOWN_SEC).c_str());
+    r.cooldown_sec = (std::clamp)(cd_sec, 0, 3600);
 
     EffectKind kind = detect_effect_kind(r);
     if (kind == EffectKind::LaserEyes) {
@@ -1375,7 +1383,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
         draw_text_gp(g, utf8_to_wide(st_txt), 31.0f, 47.0f, 185.0f, 20.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
         draw_text_gp(g, L"EFFECTS", 16.0f, 84.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
-        draw_text_gp(g, L"CHANNEL", 16.0f, 478.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+        draw_text_gp(g, L"CHANNEL", 16.0f, 524.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
         Gdiplus::Pen sep(HIG_SEPARATOR, 1.0f);
 
@@ -1410,8 +1418,10 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                 }
 
                 // Section 2: Adaptive Target & Timing
-                bool is_scene_fx = (kind == EffectKind::WSpeed || kind == EffectKind::PhonkEdit || kind == EffectKind::BossEdit);
-                bool is_meta     = (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect);
+                bool is_scene_fx   = (kind == EffectKind::WSpeed || kind == EffectKind::PhonkEdit || kind == EffectKind::BossEdit);
+                bool is_meta       = (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect);
+                bool is_timed_row  = (g_ed_mode == TriggerMode::TimedBurst || kind == EffectKind::EmoteRain || kind == EffectKind::MusorDrop || kind == EffectKind::TomatoSplat);
+                bool has_queue_row = is_timed_row && kind != EffectKind::EmoteRain && kind != EffectKind::TomatoSplat && !is_meta;
                 const wchar_t *sec2 =
                     (kind == EffectKind::LaserEyes || kind == EffectKind::Bounce || kind == EffectKind::Hasan || kind == EffectKind::FacePunch) ? L"WEBCAM & TIMING" :
                     ((kind == EffectKind::AudioWobble || kind == EffectKind::OctavePitch || kind == EffectKind::LowBitrate) ? L"AUDIO & TIMING" :
@@ -1419,7 +1429,8 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     (is_meta ? L"TIMING" : (is_scene_fx ? L"SCENE & TIMING" : L"TARGET & TIMING"))));
                 draw_text_gp(g, sec2, 274.0f, 184.0f, 260.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
 
-                int card2_h = (g_y_trigger_row + 46) - 204;
+                int card2_bottom = has_queue_row ? (g_y_queue_row + 46) : (g_y_trigger_row + 46);
+                int card2_h = card2_bottom - 204;
                 fill_round_rect(g, 260.0f, 204.0f, 576.0f, static_cast<float>(card2_h), 12.0f, HIG_SECONDARY_BG);
 
                 if (is_scene_fx) {
@@ -1465,6 +1476,13 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                         draw_text_gp(g, L"Duration (s)", 616.0f, static_cast<float>(g_y_trigger_row), 94.0f, 46.0f, 13.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL, Gdiplus::StringAlignmentFar);
                         paint_input_capsule(g, hwnd, IDC_EDT_DURATION, 718, g_y_trigger_row + 7, 102, 32);
                     }
+                }
+                if (has_queue_row) {
+                    g.DrawLine(&sep, 276.0f, static_cast<float>(g_y_queue_row), 836.0f, static_cast<float>(g_y_queue_row));
+                    draw_text_gp(g, L"Max Stack (0=∞)", 276.0f, static_cast<float>(g_y_queue_row), 116.0f, 46.0f, 13.5f, Gdiplus::FontStyleRegular, HIG_LABEL);
+                    paint_input_capsule(g, hwnd, IDC_EDT_MAX_QUEUE, 396, g_y_queue_row + 7, 102, 32);
+                    draw_text_gp(g, L"Cooldown (s)", 616.0f, static_cast<float>(g_y_queue_row), 94.0f, 46.0f, 13.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL, Gdiplus::StringAlignmentFar);
+                    paint_input_capsule(g, hwnd, IDC_EDT_COOLDOWN_SEC, 718, g_y_queue_row + 7, 102, 32);
                 }
 
                 // Section 3: Adaptive Effect Settings
@@ -1546,7 +1564,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     draw_text_gp(g, L"Sound Clip", 276.0f, static_cast<float>(g_y_card3), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     draw_text_gp(g, L"Punch gloves video plays automatically; Sound Clip is optional. Click Generate Assets first.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::TomatoSplat) {
-                    draw_text_gp(g, L"Plays blue-screen tomato throw & splat video over your webcam (auto chroma-keyed).", 274.0f, static_cast<float>(g_y_card3 - 14), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Throws 2–4 stacking blue-screen tomatoes per redeem with varied & extra-large splats.", 274.0f, static_cast<float>(g_y_card3 - 14), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     draw_text_gp(g, L"Pick your Webcam above to aim at it, or leave blank for full-screen. Click Generate Assets first.", 274.0f, static_cast<float>(g_y_card3 + 6), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::ToggleAll || kind == EffectKind::RandomEffect) {
                     int ready_cnt = 0;
@@ -1574,7 +1592,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     paint_input_capsule(g, hwnd, IDC_EDT_RAIN_COUNT, 396, g_y_card3 + 7, 102, 32);
                     draw_text_gp(g, L"Size (px)", 616.0f, static_cast<float>(g_y_card3), 94.0f, 46.0f, 13.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL, Gdiplus::StringAlignmentFar);
                     paint_input_capsule(g, hwnd, IDC_EDT_RAIN_SIZE, 718, g_y_card3 + 7, 102, 32);
-                    draw_text_gp(g, L"Viewers type any Twitch, BTTV, or 7TV emote. Click Generate Assets to add the overlay.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Randomizes Rain / Burst / Fountain / Cannon / Bounce styles instantly. Click Generate Assets first.", 274.0f, static_cast<float>(g_y_card3 + 52), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::BossEdit) {
                     draw_text_gp(g, L"BOSS TIKTOK EDIT + LIVE CAPTIONS", 274.0f, static_cast<float>(g_y_card3 - 20), 290.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     fill_round_rect(g, 260.0f, static_cast<float>(g_y_card3), 576.0f, 92.0f, 12.0f, HIG_SECONDARY_BG);
@@ -1583,7 +1601,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
                     draw_text_gp(g, L"Caption Mic", 276.0f, static_cast<float>(g_y_card3 + 46), 108.0f, 46.0f, 14.0f, Gdiplus::FontStyleRegular, HIG_LABEL);
                     draw_text_gp(g, L"Pick your Windows mic for live CapCut captions (overlay at 127.0.0.1:47891/boss-edit).", 274.0f, static_cast<float>(g_y_card3 + 98), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else if (kind == EffectKind::MusorDrop) {
-                    draw_text_gp(g, L"Lowers all other OBS audio (-15 dB), adds 10% solid black dim, plays chroma-keyed Musor Drop,", 274.0f, static_cast<float>(g_y_card3 - 14), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
+                    draw_text_gp(g, L"Gently dips other OBS audio (-5 dB), adds 10% solid black dim, plays chroma-keyed Musor Drop,", 274.0f, static_cast<float>(g_y_card3 - 14), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                     draw_text_gp(g, L"then automatically restores every audio source back to its exact original volume.", 274.0f, static_cast<float>(g_y_card3 + 6), 560.0f, 18.0f, 12.0f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
                 } else {
                     draw_text_gp(g, L"MEDIA", 274.0f, static_cast<float>(g_y_card3 - 20), 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
@@ -1594,7 +1612,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
         } else if (g_active_page == PAGE_REWARDS) {
             draw_text_gp(g, L"All Rewards", 260.0f, 18.0f, 400.0f, 32.0f, 24.0f, Gdiplus::FontStyleBold, HIG_LABEL);
             draw_text_gp(g, L"TWITCH CHANNEL POINTS", 274.0f, 62.0f, 300.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
-            fill_round_rect(g, 260.0f, 82.0f, 576.0f, 490.0f, 12.0f, HIG_SECONDARY_BG);
+            fill_round_rect(g, 260.0f, 82.0f, 576.0f, 536.0f, 12.0f, HIG_SECONDARY_BG);
         } else if (g_active_page == PAGE_SETUP) {
             draw_text_gp(g, L"Setup", 260.0f, 18.0f, 400.0f, 32.0f, 24.0f, Gdiplus::FontStyleBold, HIG_LABEL);
 
@@ -1608,7 +1626,7 @@ static void paint_main_window(HWND hwnd, HDC hdc) {
 
             // Card 2: Activity
             draw_text_gp(g, L"ACTIVITY", 274.0f, 238.0f, 200.0f, 16.0f, 11.5f, Gdiplus::FontStyleRegular, HIG_SECONDARY_LBL);
-            fill_round_rect(g, 260.0f, 258.0f, 576.0f, 370.0f, 12.0f, HIG_SECONDARY_BG);
+            fill_round_rect(g, 260.0f, 258.0f, 576.0f, 416.0f, 12.0f, HIG_SECONDARY_BG);
         }
     }
 
@@ -1646,11 +1664,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             };
 
             // Sidebar
-            HWND rules_lb = mk(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 12, 106, 208, 304, IDC_RULES_LIST, g_font_edit, true);
+            HWND rules_lb = mk(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 12, 106, 208, 350, IDC_RULES_LIST, g_font_edit, true);
             SendMessageW(rules_lb, LB_SETITEMHEIGHT, 0, 48);
-            mk(L"BUTTON", L"+ New Effect", BS_OWNERDRAW | WS_TABSTOP, 12, 420, 208, 36, IDC_BTN_ADD_RULE);
-            mk(L"BUTTON", L"All Rewards",  BS_OWNERDRAW | WS_TABSTOP, 12, 502, 208, 40, IDC_NAV_REWARDS);
-            mk(L"BUTTON", L"Setup",        BS_OWNERDRAW | WS_TABSTOP, 12, 548, 208, 40, IDC_NAV_SETUP);
+            mk(L"BUTTON", L"+ New Effect", BS_OWNERDRAW | WS_TABSTOP, 12, 466, 208, 36, IDC_BTN_ADD_RULE);
+            mk(L"BUTTON", L"All Rewards",  BS_OWNERDRAW | WS_TABSTOP, 12, 548, 208, 40, IDC_NAV_REWARDS);
+            mk(L"BUTTON", L"Setup",        BS_OWNERDRAW | WS_TABSTOP, 12, 594, 208, 40, IDC_NAV_SETUP);
 
             // Page 0: Rule Editor
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 790, 24, 46, 26, IDC_TOG_ENABLED);
@@ -1666,6 +1684,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 257, 424, 32, IDC_PKR_FILTER);
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 303, 196, 32, IDC_SEG_MODE);
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 728, 309, 82, 20, IDC_EDT_DURATION, g_font_edit);
+            mk(L"EDIT",   L"", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, 406, 355, 82, 20, IDC_EDT_MAX_QUEUE, g_font_edit);
+            mk(L"EDIT",   L"", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP, 728, 355, 82, 20, IDC_EDT_COOLDOWN_SEC, g_font_edit);
 
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 385, 260, 32, IDC_SEG_LASER_GAIN);
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 396, 431, 424, 32, IDC_PKR_LASER_AUDIO);
@@ -1690,18 +1710,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 728, 345,  82, 20, IDC_EDT_RAIN_SIZE,  g_font_edit);
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP,   396, 385, 424, 32, IDC_PKR_BOSS_MIC);
 
-            mk(L"BUTTON", L"Save",            BS_OWNERDRAW | WS_TABSTOP, 260, 590,  82, 38, IDC_BTN_SAVE_RULE);
-            mk(L"BUTTON", L"Test",            BS_OWNERDRAW | WS_TABSTOP, 350, 590,  76, 38, IDC_BTN_TEST_RULE);
-            mk(L"BUTTON", L"Duplicate",       BS_OWNERDRAW | WS_TABSTOP, 434, 590,  98, 38, IDC_BTN_DUP_RULE);
-            mk(L"BUTTON", L"Generate Assets", BS_OWNERDRAW | WS_TABSTOP, 540, 590, 140, 38, IDC_BTN_GEN_ASSETS);
-            mk(L"BUTTON", L"Delete",          BS_OWNERDRAW | WS_TABSTOP, 748, 590,  88, 38, IDC_BTN_DEL_RULE);
+            mk(L"BUTTON", L"Save",            BS_OWNERDRAW | WS_TABSTOP, 260, 636,  82, 38, IDC_BTN_SAVE_RULE);
+            mk(L"BUTTON", L"Test",            BS_OWNERDRAW | WS_TABSTOP, 350, 636,  76, 38, IDC_BTN_TEST_RULE);
+            mk(L"BUTTON", L"Duplicate",       BS_OWNERDRAW | WS_TABSTOP, 434, 636,  98, 38, IDC_BTN_DUP_RULE);
+            mk(L"BUTTON", L"Generate Assets", BS_OWNERDRAW | WS_TABSTOP, 540, 636, 140, 38, IDC_BTN_GEN_ASSETS);
+            mk(L"BUTTON", L"Delete",          BS_OWNERDRAW | WS_TABSTOP, 748, 636,  88, 38, IDC_BTN_DEL_RULE);
 
             // Page 1: All Rewards
             mk(L"BUTTON", L"Refresh", BS_OWNERDRAW | WS_TABSTOP, 750, 20, 86, 32, IDC_BTN_REFRESH_RW);
-            HWND rw_lb = mk(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 268, 90, 560, 474, IDC_TWITCH_LIST, g_font_edit, true);
+            HWND rw_lb = mk(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, 268, 90, 560, 520, IDC_TWITCH_LIST, g_font_edit, true);
             SendMessageW(rw_lb, LB_SETITEMHEIGHT, 0, 52);
-            mk(L"BUTTON", L"Map Selected",        BS_OWNERDRAW | WS_TABSTOP, 260, 590, 156, 38, IDC_BTN_MAP_REWARD);
-            mk(L"BUTTON", L"Auto-Create Missing", BS_OWNERDRAW | WS_TABSTOP, 428, 590, 186, 38, IDC_BTN_CREATE_ALL);
+            mk(L"BUTTON", L"Map Selected",        BS_OWNERDRAW | WS_TABSTOP, 260, 636, 156, 38, IDC_BTN_MAP_REWARD);
+            mk(L"BUTTON", L"Auto-Create Missing", BS_OWNERDRAW | WS_TABSTOP, 428, 636, 186, 38, IDC_BTN_CREATE_ALL);
 
             // Page 2: Setup
             mk(L"EDIT",   L"", ES_AUTOHSCROLL | WS_TABSTOP, 378, 93, 348, 20, IDC_EDT_CLIENT_ID, g_font_edit);
@@ -1711,7 +1731,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             mk(L"BUTTON", L"Disconnect",     BS_OWNERDRAW | WS_TABSTOP, 562, 130, 112, 34, IDC_BTN_DISCONNECT);
             mk(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, 774, 184, 46, 26, IDC_TOG_AUTOCONN);
 
-            mk(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 272, 268, 552, 350, IDC_LOG_BOX, g_font_mono, true);
+            mk(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 272, 268, 552, 396, IDC_LOG_BOX, g_font_mono, true);
 
             // Load config
             if (g_cb.get_config) g_local_cfg = g_cb.get_config();
@@ -1943,6 +1963,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         r.filter_name       = "";
                         r.duration_sec      = 5.0;
                     }
+                    r.max_queue_size = default_max_queue_for_rule(r);
+                    r.cooldown_sec   = 210;
                     g_local_cfg.rules.push_back(r);
                     load_rule_into_editor(hwnd, static_cast<int>(g_local_cfg.rules.size()) - 1);
                     save_config_now(hwnd);

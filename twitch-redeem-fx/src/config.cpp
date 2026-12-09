@@ -97,6 +97,32 @@ EffectKind detect_effect_kind(const RedeemRule &rule) {
     return EffectKind::Generic;
 }
 
+int default_max_queue_for_rule(const RedeemRule &rule) {
+    EffectKind k = detect_effect_kind(rule);
+    switch (k) {
+        case EffectKind::WSpeed:
+        case EffectKind::PhonkEdit:
+        case EffectKind::AudioWobble:
+        case EffectKind::OctavePitch:
+        case EffectKind::LowBitrate:
+        case EffectKind::Hasan:
+        case EffectKind::BossEdit:
+        case EffectKind::MusorDrop:
+        case EffectKind::FacePunch:
+            return 5;
+        case EffectKind::Generic:
+            return trim_ascii(rule.audio_source).empty() ? 0 : 5;
+        case EffectKind::LaserEyes:
+        case EffectKind::Bounce:
+        case EffectKind::EmoteRain:
+        case EffectKind::TomatoSplat:
+        case EffectKind::ToggleAll:
+        case EffectKind::RandomEffect:
+        default:
+            return 0;
+    }
+}
+
 static std::string pick_random_phonk_phrase() {
     static const char *kPhrases[] = {
         "THOSE WHO KNOW",
@@ -430,6 +456,11 @@ PluginConfig make_default_config() {
     low_br.bitrate_kbps           = 8.0;
     cfg.rules.push_back(low_br);
 
+    for (auto &rule : cfg.rules) {
+        rule.max_queue_size = default_max_queue_for_rule(rule);
+        rule.cooldown_sec   = 210;
+    }
+
     return cfg;
 }
 
@@ -499,6 +530,12 @@ bool load_config_file(const std::string &path, PluginConfig &out) {
             r.emote_rain_count    = static_cast<int>(item.get_int("emote_rain_count", 65));
             r.emote_rain_size     = static_cast<int>(item.get_int("emote_rain_size", 96));
             r.boss_mic_device     = item.get_string("boss_mic_device");
+            if (item.get("max_queue_size") != nullptr) {
+                r.max_queue_size = static_cast<int>((std::clamp)(item.get_int("max_queue_size", 0), int64_t{0}, int64_t{50}));
+            } else {
+                r.max_queue_size = default_max_queue_for_rule(r);
+            }
+            r.cooldown_sec        = static_cast<int>((std::clamp)(item.get_int("cooldown_sec", 210), int64_t{0}, int64_t{3600}));
             if (detect_effect_kind(r) == EffectKind::FacePunch) {
                 if (to_lower_ascii(r.audio_source) == "face punch audio") {
                     r.audio_source.clear();
@@ -567,6 +604,8 @@ bool save_config_file(const std::string &path, const PluginConfig &cfg) {
         obj.set("emote_rain_count", mini_json::Value::make_number(static_cast<double>(r.emote_rain_count)));
         obj.set("emote_rain_size", mini_json::Value::make_number(static_cast<double>(r.emote_rain_size)));
         obj.set("boss_mic_device", mini_json::Value::make_string(r.boss_mic_device));
+        obj.set("max_queue_size", mini_json::Value::make_number(static_cast<double>(r.max_queue_size)));
+        obj.set("cooldown_sec", mini_json::Value::make_number(static_cast<double>(r.cooldown_sec)));
         rules_arr.push_back(std::move(obj));
     }
     root.set("rules", std::move(rules_arr));

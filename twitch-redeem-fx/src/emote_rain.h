@@ -48,10 +48,11 @@ public:
         int emote_size_px
     );
 
-    // Exposed for unit testing token extraction, proxy allowlist & live resolution
+    // Exposed for unit testing token extraction, proxy allowlist, mode picker & live resolution
     static std::vector<std::string> tokenize_emote_input(const std::string &text);
     static bool is_allowed_emote_url(const std::string &url);
     static std::string url_decode(const std::string &s);
+    static std::string pick_animation_mode(const std::string &last_mode = "");
     std::vector<std::string> resolve_emote_urls_sync(
         const std::string &viewer_text,
         const std::string &broadcaster_id,
@@ -97,6 +98,8 @@ private:
     std::vector<std::string> proxy_order_;
 
     std::mutex cache_mu_;
+    std::mutex fetch_mu_;
+    std::atomic<bool> refresh_in_flight_{false};
     bool global_loaded_{false};
     std::string cached_broadcaster_id_;
     std::chrono::steady_clock::time_point last_refresh_{};
@@ -104,6 +107,9 @@ private:
     std::unordered_map<std::string, std::string> exact_map_;
     std::unordered_map<std::string, std::string> lower_map_;
     std::vector<std::string> sample_pool_;
+
+    std::mutex mode_mu_;
+    std::string last_rain_mode_;
 };
 
 } // namespace trfx

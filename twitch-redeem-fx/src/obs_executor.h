@@ -26,6 +26,7 @@ struct PendingTrigger {
     RedeemRule  rule;
     std::string user_name;
     std::string user_input;
+    int         tomato_slot = -1;
 };
 
 struct ActiveEffectTimer {
@@ -37,7 +38,14 @@ struct ActiveEffectTimer {
     std::chrono::steady_clock::time_point expires_at{};
     int         base_duration_ms = 0;
     int         corner_extensions = 0;
+    int         tomato_slot = -1;
     std::deque<PendingTrigger> queued;
+};
+
+struct ActiveCooldown {
+    std::string reward_title;
+    std::string reward_id;
+    std::chrono::steady_clock::time_point expires_at{};
 };
 
 struct AutoSetupResult {
@@ -62,16 +70,18 @@ class ObsExecutor {
     std::mutex mu_;
     std::condition_variable cv_;
     std::unordered_map<std::string, ActiveEffectTimer> active_timers_;
+    std::unordered_map<std::string, ActiveCooldown> active_cooldowns_;
     std::atomic<bool> stop_requested_{false};
     std::thread worker_;
     std::function<void(const std::string &)> on_log_;
     std::function<void(bool active, const std::string &initial_text, const std::string &mic_device)> on_boss_state_;
+    std::function<void(const std::string &reward_title, const std::string &reward_id, bool on_cooldown, int cooldown_sec, bool sync_unpause)> on_cooldown_state_;
     bool niceshot_hide_pending_ = false;
     std::chrono::steady_clock::time_point niceshot_hide_at_{};
 
     void worker_loop();
-    void dispatch_on(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool cycle_restart);
-    void dispatch_off(const RedeemRule &rule);
+    void dispatch_on(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool cycle_restart, int tomato_slot = -1);
+    void dispatch_off(const RedeemRule &rule, int tomato_slot = -1);
     void on_bounce_corner_hit(const std::string &key);
 
 public:
@@ -80,11 +90,12 @@ public:
 
     void start(
         std::function<void(const std::string &)> log_cb,
-        std::function<void(bool active, const std::string &initial_text, const std::string &mic_device)> boss_cb = nullptr
+        std::function<void(bool active, const std::string &initial_text, const std::string &mic_device)> boss_cb = nullptr,
+        std::function<void(const std::string &reward_title, const std::string &reward_id, bool on_cooldown, int cooldown_sec, bool sync_unpause)> cooldown_cb = nullptr
     );
     void stop();
 
-    void enqueue_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool is_test = false);
+    void enqueue_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool is_test = false, const std::string &reward_id = "");
     void force_on_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input);
     void force_off_rule(const RedeemRule &rule);
     static std::string effect_key_for_rule(const RedeemRule &rule);

@@ -382,6 +382,50 @@ bool twitch_create_custom_reward(
     return true;
 }
 
+bool twitch_set_custom_reward_paused(
+    const std::string &client_id,
+    const std::string &access_token,
+    const std::string &broadcaster_id,
+    const std::string &reward_id,
+    bool paused,
+    int &out_status,
+    std::string &err,
+    int timeout_ms
+) {
+    out_status = 0;
+    if (client_id.empty() || access_token.empty() || broadcaster_id.empty() || reward_id.empty()) {
+        err = "Missing credentials or reward_id";
+        return false;
+    }
+
+    mini_json::Value body = mini_json::Value::make_object();
+    body.set("is_paused", mini_json::Value::make_bool(paused));
+
+    auto r = https_request(
+        "PATCH",
+        "api.twitch.tv",
+        "/helix/channel_points/custom_rewards?broadcaster_id=" + url_encode(broadcaster_id) +
+        "&id=" + url_encode(reward_id),
+        {
+            {"Client-Id", client_id},
+            {"Authorization", "Bearer " + access_token},
+            {"Content-Type", "application/json"}
+        },
+        mini_json::dump(body, false),
+        timeout_ms
+    );
+    out_status = r.status_code;
+    if (!r.error.empty()) {
+        err = r.error;
+        return false;
+    }
+    if (r.status_code != 200) {
+        err = "Update reward pause failed (HTTP " + std::to_string(r.status_code) + "): " + r.body;
+        return false;
+    }
+    return true;
+}
+
 static bool twitch_subscribe_eventsub_type(
     const std::string &sub_type,
     const std::string &version,

@@ -38,6 +38,26 @@ std::atomic<int> g_bg_jobs{0};
 std::mutex g_meta_mu;
 bool g_toggle_all_active = false;
 std::string g_last_random_title;
+std::mutex g_reward_id_mu;
+std::unordered_map<std::string, std::string> g_known_reward_ids;
+
+static void remember_reward_ids(const std::vector<TwitchRewardInfo> &rewards) {
+    std::lock_guard<std::mutex> lk(g_reward_id_mu);
+    for (const auto &rw : rewards) {
+        std::string key = to_lower_ascii(trim_ascii(rw.title));
+        if (!key.empty() && !rw.id.empty()) {
+            g_known_reward_ids[key] = rw.id;
+        }
+    }
+}
+
+static std::string lookup_reward_id_by_title(const std::string &title) {
+    std::string key = to_lower_ascii(trim_ascii(title));
+    if (key.empty()) return "";
+    std::lock_guard<std::mutex> lk(g_reward_id_mu);
+    auto it = g_known_reward_ids.find(key);
+    return (it != g_known_reward_ids.end()) ? it->second : "";
+}
 
 static std::mt19937 make_meta_rng() {
     static std::atomic<uint64_t> counter{0};
@@ -96,6 +116,7 @@ static void fetch_rewards_async() {
         std::string err;
         if (twitch_get_custom_rewards(snap.client_id, snap.access_token, snap.broadcaster_id, rewards, status, err)) {
             if (!g_shutdown_done.load()) {
+                remember_reward_ids(rewards);
                 ui_post_rewards_list(rewards);
                 log_both("Loaded " + std::to_string(rewards.size()) + " Twitch Channel Point reward(s).");
             }
@@ -206,6 +227,7 @@ static void auto_create_missing_rewards_async() {
             }
             return;
         }
+        remember_reward_ids(existing);
 
         int created_count = 0;
         for (const auto &rule : snap.rules) {
@@ -398,7 +420,8 @@ static void trigger_single_concrete_rule(
     const PluginConfig &snap,
     const std::string &user_name,
     const std::string &user_input,
-    bool is_test
+    bool is_test,
+    const std::string &reward_id = ""
 ) {
     if (detect_effect_kind(rule) == EffectKind::EmoteRain) {
         const std::string rain_in = (is_test && trim_ascii(user_input).empty())
@@ -414,7 +437,7 @@ static void trigger_single_concrete_rule(
             rule.emote_rain_size
         );
     } else {
-        g_executor.enqueue_rule(rule, user_name, user_input, is_test);
+        g_executor.enqueue_rule(rule, user_name, user_input, is_test, reward_id);
     }
 }
 
@@ -424,7 +447,8 @@ static void trigger_rule(
     const std::string &user_name,
     const std::string &user_input,
     bool is_test,
-    const std::string &source_tag
+    const std::string &source_tag,
+    const std::string &reward_id = ""
 ) {
     EffectKind k = detect_effect_kind(rule);
     if (k == EffectKind::ToggleAll) {
@@ -500,7 +524,7 @@ static void trigger_rule(
         return;
     }
 
-    trigger_single_concrete_rule(rule, snap, user_name, user_input, is_test);
+    trigger_single_concrete_rule(rule, snap, user_name, user_input, is_test, reward_id);
     log_both(source_tag + " -> triggered '" + (k == EffectKind::EmoteRain ? std::string("Emote Rain") : rule.filter_name) + "'");
 }
 
@@ -511,13 +535,18 @@ static void handle_redemption(const RedemptionEvent &ev) {
         snap = g_cfg;
     }
 
+    if (!ev.reward_id.empty() && !ev.reward_title.empty()) {
+        std::lock_guard<std::mutex> lk(g_reward_id_mu);
+        g_known_reward_ids[to_lower_ascii(trim_ascii(ev.reward_title))] = ev.reward_id;
+    }
+
     std::string tag = "Redeem '" + ev.reward_title + "' by " + ev.user_name +
                       (ev.user_input.empty() ? "" : (" (\"" + ev.user_input + "\")"));
     int matched = 0;
     for (const auto &rule : snap.rules) {
         if (reward_matches(rule, ev.reward_title)) {
             ++matched;
-            trigger_rule(rule, snap, ev.user_name, ev.user_input, false, tag);
+            trigger_rule(rule, snap, ev.user_name, ev.user_input, false, tag, ev.reward_id);
         }
     }
     if (matched == 0) {
@@ -622,6 +651,49 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
                 g_captioner.stop();
                 g_emote_rain.push_boss_caption("", false, false);
             }
+        },
+        [](const std::string &reward_title, const std::string &reward_id, bool on_cooldown, int cooldown_sec, bool sync_unpause) {
+            std::string rid = reward_id.empty() ? lookup_reward_id_by_title(reward_title) : reward_id;
+            PluginConfig snap;
+            {
+                std::lock_guard<std::mutex> lk(g_cfg_mu);
+                snap = g_cfg;
+            }
+            if (!sync_unpause) {
+                if (on_cooldown) {
+                    log_both("Queue limit reached for '" + reward_title + "' — on cooldown for " + std::to_string(cooldown_sec) + "s.");
+                } else {
+                    log_both("Cooldown ended for '" + reward_title + "' — ready again!");
+                }
+            }
+            if (snap.client_id.empty() || snap.access_token.empty() || snap.broadcaster_id.empty() || rid.empty()) {
+                return;
+            }
+            auto run_patch = [snap, reward_title, rid, on_cooldown, sync_unpause]() {
+                int st = 0;
+                std::string err;
+                bool ok = twitch_set_custom_reward_paused(
+                    snap.client_id, snap.access_token, snap.broadcaster_id, rid, on_cooldown, st, err,
+                    sync_unpause ? 3000 : 8000
+                );
+                if (!sync_unpause && !g_shutdown_done.load()) {
+                    if (ok) {
+                        log_both(std::string(on_cooldown ? "Paused Twitch reward '" : "Resumed Twitch reward '") + reward_title + "'.");
+                    } else if (st == 403) {
+                        log_both("Local cooldown active for '" + reward_title + "' (Twitch only allows auto-pausing rewards created by RedeemFX).");
+                    } else if (!err.empty()) {
+                        log_both("Note: Twitch reward " + std::string(on_cooldown ? "pause" : "resume") + " skipped (" + err + ").");
+                    }
+                }
+            };
+            if (sync_unpause) {
+                run_patch();
+            } else if (!g_shutdown_done.load()) {
+                std::thread([run_patch]() {
+                    BgJobGuard guard;
+                    if (!g_shutdown_done.load()) run_patch();
+                }).detach();
+            }
         }
     );
     g_emote_rain.start([](const std::string &m) { log_both(m); });
@@ -648,12 +720,17 @@ OBS_MODULE_EXPORT bool redeemfx_core_init(const char *cfg_path, bool obs_already
         handle_cheer(ev);
     };
     es_cb.on_tokens_updated = [](const TwitchTokens &tok, const std::string &uid, const std::string &login) {
-        std::lock_guard<std::mutex> lk(g_cfg_mu);
-        g_cfg.access_token      = tok.access_token;
-        g_cfg.refresh_token     = tok.refresh_token;
-        g_cfg.broadcaster_id    = uid;
-        g_cfg.broadcaster_login = login;
-        save_config_file(g_cfg_path, g_cfg);
+        std::string cid;
+        {
+            std::lock_guard<std::mutex> lk(g_cfg_mu);
+            g_cfg.access_token      = tok.access_token;
+            g_cfg.refresh_token     = tok.refresh_token;
+            g_cfg.broadcaster_id    = uid;
+            g_cfg.broadcaster_login = login;
+            cid                     = g_cfg.client_id;
+            save_config_file(g_cfg_path, g_cfg);
+        }
+        g_emote_rain.refresh_caches_async(uid, cid, tok.access_token);
     };
     g_eventsub.set_callbacks(std::move(es_cb));
 

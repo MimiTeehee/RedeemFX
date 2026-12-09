@@ -65,6 +65,9 @@ struct RedeemRule {
     int         emote_rain_size     = 96;        // Base emote size in pixels (40..200)
     // Boss Edit live captions mic device (empty = Windows default microphone)
     std::string boss_mic_device     = "";
+    // Stack / queue cap & automatic cooldown (0 = unlimited stack)
+    int         max_queue_size      = 0;
+    int         cooldown_sec        = 210;
 };
 
 struct PluginConfig {
@@ -85,6 +88,7 @@ bool save_config_file(const std::string &path, const PluginConfig &cfg);
 std::string to_lower_ascii(const std::string &s);
 std::string trim_ascii(const std::string &s);
 EffectKind detect_effect_kind(const RedeemRule &rule);
+int default_max_queue_for_rule(const RedeemRule &rule);
 bool reward_matches(const RedeemRule &rule, const std::string &reward_title);
 bool bits_matches(const RedeemRule &rule, int64_t bits);
 std::string strip_cheer_tokens(const std::string &message);

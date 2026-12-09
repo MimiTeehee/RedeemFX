@@ -950,7 +950,7 @@ static void run_musor_cmd_ui(void *param) {
                     if (to_lower_ascii(sname) == c->skip_name) return true;
                     float vol = obs_source_get_volume(src);
                     (*c->saved)[sname] = vol;
-                    obs_source_set_volume(src, vol * 0.18f); // Lower all other audio sources (~-15 dB)
+                    obs_source_set_volume(src, vol * 0.55f); // Gently dip other audio sources (~-5.2 dB)
                     return true;
                 },
                 &dctx
@@ -1040,26 +1040,34 @@ static void attach_chroma_key_ui(obs_source_t *src, const char *filter_name, con
     if (ck) obs_source_release(ck);
 }
 
-struct TomatoCmdTask {
-    bool enable = true;
-    std::string target_source;
-    std::function<void(const std::string &)> log_cb;
-};
+constexpr int MAX_TOMATO_SLOTS = 8;
 
-static void run_tomato_cmd_ui(void *param) {
-    auto *cmd = static_cast<TomatoCmdTask *>(param);
-    const std::string vid_name = "Tomato Splat Video";
+static std::string tomato_slot_source_name(int slot_idx) {
+    if (slot_idx <= 0) return "Tomato Splat Video";
+    return "Tomato Splat Video " + std::to_string(slot_idx + 1);
+}
+
+static obs_source_t *ensure_tomato_slot_source_ui(int slot_idx, bool add_all_scenes) {
+    std::string vid_name = tomato_slot_source_name(slot_idx);
+    std::string vfile = find_bundled_data_file("tomato_splat.mp4");
 
     obs_source_t *vsrc = obs_get_source_by_name(vid_name.c_str());
-    if (cmd->enable) {
-        if (!vsrc) {
-            if (cmd->log_cb) cmd->log_cb("Warning: 'Tomato Splat Video' not found — click Generate Assets on Tomato Splat first.");
-            delete cmd;
-            return;
-        }
+    if (!vsrc) {
+        if (vfile.empty()) return nullptr;
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", true);
+        obs_data_set_string(s, "local_file", vfile.c_str());
+        obs_data_set_bool(s, "restart_on_activate", true);
+        obs_data_set_bool(s, "looping", false);
+        obs_data_set_bool(s, "close_when_inactive", true);
+        vsrc = obs_source_create("ffmpeg_source", vid_name.c_str(), s, nullptr);
+        obs_data_release(s);
+        if (!vsrc) return nullptr;
+        obs_source_set_volume(vsrc, slot_idx == 0 ? 0.70f : 0.45f);
+        obs_source_media_stop(vsrc);
+    } else {
         obs_data_t *s = obs_source_get_settings(vsrc);
         if (s) {
-            std::string vfile = find_bundled_data_file("tomato_splat.mp4");
             const char *cur_lf = obs_data_get_string(s, "local_file");
             bool changed = false;
             if (!obs_data_get_bool(s, "close_when_inactive")) {
@@ -1075,7 +1083,66 @@ static void run_tomato_cmd_ui(void *param) {
             if (changed) obs_source_update(vsrc, s);
             obs_data_release(s);
         }
-        attach_chroma_key_ui(vsrc, "Tomato Splat Blue Key", "blue", 400, 80, 100);
+    }
+
+    attach_chroma_key_ui(vsrc, "Tomato Splat Blue Key", "blue", 400, 80, 100);
+
+    auto attach_to_scene = [&](obs_scene_t *sc) {
+        if (!sc) return;
+        if (!obs_scene_find_source(sc, vid_name.c_str())) {
+            obs_sceneitem_t *it = obs_scene_add(sc, vsrc);
+            if (it) {
+                vec2 pos{0.0f, 0.0f};
+                vec2 bnd{1920.0f, 1080.0f};
+                obs_sceneitem_set_pos(it, &pos);
+                obs_sceneitem_set_bounds_type(it, OBS_BOUNDS_SCALE_INNER);
+                obs_sceneitem_set_bounds(it, &bnd);
+                obs_sceneitem_set_bounds_alignment(it, OBS_ALIGN_CENTER);
+                obs_sceneitem_set_visible(it, false);
+            }
+        }
+    };
+
+    if (add_all_scenes) {
+        struct TCtx { decltype(attach_to_scene) *fn; } tctx{ &attach_to_scene };
+        obs_enum_scenes(
+            [](void *p, obs_source_t *sc_src) -> bool {
+                auto *c = static_cast<TCtx *>(p);
+                if (!is_top_level_scene(sc_src)) return true;
+                (*c->fn)(obs_scene_from_source(sc_src));
+                return true;
+            },
+            &tctx
+        );
+    } else {
+        obs_source_t *cur_sc = obs_frontend_get_current_scene();
+        if (cur_sc) {
+            attach_to_scene(obs_scene_from_source(cur_sc));
+            obs_source_release(cur_sc);
+        }
+    }
+    return vsrc;
+}
+
+struct TomatoCmdTask {
+    bool enable = true;
+    int slot_index = 0; // <0 on disable means stop & hide all tomato slots
+    bool apply_all_scenes = true;
+    std::string target_source;
+    std::function<void(const std::string &)> log_cb;
+};
+
+static void run_tomato_cmd_ui(void *param) {
+    auto *cmd = static_cast<TomatoCmdTask *>(param);
+
+    if (cmd->enable) {
+        std::string vid_name = tomato_slot_source_name(cmd->slot_index);
+        obs_source_t *vsrc = ensure_tomato_slot_source_ui(cmd->slot_index, cmd->apply_all_scenes);
+        if (!vsrc) {
+            if (cmd->log_cb) cmd->log_cb("Warning: '" + vid_name + "' not found — click Generate Assets on Tomato Splat first.");
+            delete cmd;
+            return;
+        }
 
         obs_source_t *cur_sc_src = obs_frontend_get_current_scene();
         if (cur_sc_src) {
@@ -1084,7 +1151,7 @@ static void run_tomato_cmd_ui(void *param) {
                 obs_sceneitem_t *t_item = obs_scene_find_source(sc, vid_name.c_str());
                 if (t_item) {
                     auto rng = make_seeded_rng();
-                    std::uniform_real_distribution<float> unit_rnd(-1.0f, 1.0f);
+                    bool is_mega = (std::uniform_real_distribution<float>(0.0f, 1.0f)(rng) < 0.30f);
                     bool positioned_on_cam = false;
 
                     if (!cmd->target_source.empty()) {
@@ -1097,19 +1164,27 @@ static void run_tomato_cmd_ui(void *param) {
                             float ch = cb - ct;
                             float cx = 0.5f * (cl + cr);
                             float cy = 0.5f * (ct + cb);
-                            float bw = (std::clamp)(cw * 1.45f, 440.0f, 1920.0f);
-                            float bh = (std::clamp)(ch * 1.45f, 260.0f, 1080.0f);
-                            float jx = unit_rnd(rng) * (cw * 0.06f);
-                            float jy = unit_rnd(rng) * (ch * 0.06f);
+                            float scale_mult = is_mega
+                                ? std::uniform_real_distribution<float>(2.35f, 3.10f)(rng)
+                                : std::uniform_real_distribution<float>(1.30f, 2.25f)(rng);
+                            float bw = (std::clamp)(cw * scale_mult, 480.0f, 2500.0f);
+                            float bh = (std::clamp)(ch * scale_mult, 300.0f, 1500.0f);
+                            float jx = std::uniform_real_distribution<float>(-0.34f, 0.34f)(rng) * cw;
+                            float jy = std::uniform_real_distribution<float>(-0.28f, 0.28f)(rng) * ch;
                             position_overlay_box_on_item_ui(t_item, cx + jx, cy + jy, bw, bh);
                             positioned_on_cam = true;
                         }
                     }
 
                     if (!positioned_on_cam) {
-                        float jx = unit_rnd(rng) * 80.0f;
-                        float jy = unit_rnd(rng) * 40.0f;
-                        position_overlay_box_on_item_ui(t_item, 960.0f + jx, 540.0f + jy, 1920.0f, 1080.0f);
+                        float scale_mult = is_mega
+                            ? std::uniform_real_distribution<float>(1.40f, 1.85f)(rng)
+                            : std::uniform_real_distribution<float>(0.75f, 1.35f)(rng);
+                        float bw = 1920.0f * scale_mult;
+                        float bh = 1080.0f * scale_mult;
+                        float jx = std::uniform_real_distribution<float>(-420.0f, 420.0f)(rng);
+                        float jy = std::uniform_real_distribution<float>(-240.0f, 240.0f)(rng);
+                        position_overlay_box_on_item_ui(t_item, 960.0f + jx, 540.0f + jy, bw, bh);
                     }
                 }
             }
@@ -1120,11 +1195,17 @@ static void run_tomato_cmd_ui(void *param) {
         obs_source_media_restart(vsrc);
         obs_source_release(vsrc);
     } else {
-        if (vsrc) {
-            obs_source_media_stop(vsrc);
-            obs_source_release(vsrc);
+        int start_s = (cmd->slot_index < 0) ? 0 : cmd->slot_index;
+        int end_s   = (cmd->slot_index < 0) ? (MAX_TOMATO_SLOTS - 1) : cmd->slot_index;
+        for (int s = start_s; s <= end_s; ++s) {
+            std::string vid_name = tomato_slot_source_name(s);
+            obs_source_t *vsrc = obs_get_source_by_name(vid_name.c_str());
+            if (vsrc) {
+                obs_source_media_stop(vsrc);
+                obs_source_release(vsrc);
+            }
+            set_source_visible_in_all_scenes_ui(vid_name, false);
         }
-        set_source_visible_in_all_scenes_ui(vid_name, false);
     }
     delete cmd;
 }
@@ -1505,13 +1586,15 @@ ObsExecutor::~ObsExecutor() {
 
 void ObsExecutor::start(
     std::function<void(const std::string &)> log_cb,
-    std::function<void(bool active, const std::string &initial_text, const std::string &mic_device)> boss_cb
+    std::function<void(bool active, const std::string &initial_text, const std::string &mic_device)> boss_cb,
+    std::function<void(const std::string &reward_title, const std::string &reward_id, bool on_cooldown, int cooldown_sec, bool sync_unpause)> cooldown_cb
 ) {
     stop();
     {
         std::lock_guard<std::mutex> lk(mu_);
-        on_log_        = std::move(log_cb);
-        on_boss_state_ = std::move(boss_cb);
+        on_log_            = std::move(log_cb);
+        on_boss_state_     = std::move(boss_cb);
+        on_cooldown_state_ = std::move(cooldown_cb);
         niceshot_hide_pending_ = false;
     }
     stop_requested_.store(false);
@@ -1539,16 +1622,27 @@ void ObsExecutor::stop() {
     {
         auto *tc = new TomatoCmdTask();
         tc->enable = false;
+        tc->slot_index = -1;
         run_tomato_cmd_ui(tc);
     }
     set_face_punch_video_active_ui(false);
     stop_niceshot_audio_ui(nullptr);
     std::function<void(bool, const std::string &, const std::string &)> boss_cb;
+    std::function<void(const std::string &, const std::string &, bool, int, bool)> cd_cb;
+    std::vector<ActiveCooldown> active_cds;
     {
         std::lock_guard<std::mutex> lk(mu_);
         boss_cb = on_boss_state_;
+        cd_cb   = on_cooldown_state_;
         niceshot_hide_pending_ = false;
         active_timers_.clear();
+        for (auto &kv : active_cooldowns_) {
+            active_cds.push_back(std::move(kv.second));
+        }
+        active_cooldowns_.clear();
+    }
+    for (const auto &cd : active_cds) {
+        if (cd_cb) cd_cb(cd.reward_title, cd.reward_id, false, 0, true);
     }
     if (boss_cb) boss_cb(false, "", "");
 }
@@ -1583,7 +1677,7 @@ void ObsExecutor::on_bounce_corner_hit(const std::string &key) {
     }
 }
 
-void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool cycle_restart) {
+void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool cycle_restart, int tomato_slot) {
     EffectKind k = detect_effect_kind(rule);
     if (k == EffectKind::Bounce) {
         auto *cmd = new BounceCmdTask();
@@ -1613,8 +1707,10 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     }
     if (k == EffectKind::TomatoSplat) {
         auto *tc = new TomatoCmdTask();
-        tc->enable        = true;
-        tc->target_source = rule.target_source;
+        tc->enable           = true;
+        tc->slot_index       = (tomato_slot >= 0) ? tomato_slot : 0;
+        tc->apply_all_scenes = rule.apply_all_scenes;
+        tc->target_source    = rule.target_source;
         {
             std::lock_guard<std::mutex> lk(mu_);
             tc->log_cb = on_log_;
@@ -1681,7 +1777,7 @@ void ObsExecutor::dispatch_on(const RedeemRule &rule, const std::string &user_na
     obs_queue_task(OBS_TASK_UI, run_filter_task_on_ui, task, false);
 }
 
-void ObsExecutor::dispatch_off(const RedeemRule &rule) {
+void ObsExecutor::dispatch_off(const RedeemRule &rule, int tomato_slot) {
     EffectKind k = detect_effect_kind(rule);
     if (k == EffectKind::Bounce) {
         auto *cmd = new BounceCmdTask();
@@ -1699,6 +1795,7 @@ void ObsExecutor::dispatch_off(const RedeemRule &rule) {
     if (k == EffectKind::TomatoSplat) {
         auto *tc = new TomatoCmdTask();
         tc->enable = false;
+        tc->slot_index = tomato_slot;
         obs_queue_task(OBS_TASK_UI, run_tomato_cmd_ui, tc, false);
         return;
     }
@@ -1761,13 +1858,19 @@ void ObsExecutor::force_off_rule(const RedeemRule &rule) {
     std::string key = make_effect_key(rule);
     {
         std::lock_guard<std::mutex> lk(mu_);
-        active_timers_.erase(key);
+        if (k == EffectKind::TomatoSplat) {
+            for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+                active_timers_.erase("TOMATO_SLOT_" + std::to_string(s));
+            }
+        } else {
+            active_timers_.erase(key);
+        }
     }
-    dispatch_off(rule);
+    dispatch_off(rule, (k == EffectKind::TomatoSplat) ? -1 : -1);
     cv_.notify_one();
 }
 
-void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool is_test) {
+void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_name, const std::string &user_input, bool is_test, const std::string &reward_id) {
     EffectKind k = detect_effect_kind(rule);
     if (k == EffectKind::EmoteRain || k == EffectKind::ToggleAll || k == EffectKind::RandomEffect) return;
     bool is_laser    = (k == EffectKind::LaserEyes);
@@ -1850,44 +1953,249 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
     auto now = std::chrono::steady_clock::now();
     int dur_ms = static_cast<int>((std::max)(rule.duration_sec, 0.2) * 1000.0);
 
+    std::function<void(const std::string &)> log_cb_copy;
+    std::function<void(const std::string &, const std::string &, bool, int, bool)> cd_cb_copy;
+    ActiveCooldown expired_cd;
+    bool has_expired_cd = false;
+    bool blocked_by_cooldown = false;
+    int cooldown_rem_sec = 0;
+    bool blocked_by_cap = false;
+    size_t cap_limit = static_cast<size_t>((std::max)(0, rule.max_queue_size));
+    bool started_cooldown = false;
+    int started_cooldown_sec = 0;
+
+    if (k == EffectKind::TomatoSplat) {
+        int first_slot = -1;
+        bool dispatch_first_now = false;
+        int volley_count = 0;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            log_cb_copy = on_log_;
+            cd_cb_copy  = on_cooldown_state_;
+
+            if (!is_test) {
+                auto cd_it = active_cooldowns_.find(key);
+                if (cd_it != active_cooldowns_.end()) {
+                    if (now < cd_it->second.expires_at) {
+                        blocked_by_cooldown = true;
+                        cooldown_rem_sec = static_cast<int>(
+                            std::chrono::duration_cast<std::chrono::seconds>(cd_it->second.expires_at - now).count()) + 1;
+                    } else {
+                        expired_cd = std::move(cd_it->second);
+                        has_expired_cd = true;
+                        active_cooldowns_.erase(cd_it);
+                    }
+                }
+            }
+
+            if (!blocked_by_cooldown && !is_test && cap_limit > 0) {
+                size_t active_tomatoes = 0;
+                for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+                    if (active_timers_.find("TOMATO_SLOT_" + std::to_string(s)) != active_timers_.end()) {
+                        ++active_tomatoes;
+                    }
+                }
+                if (active_tomatoes >= cap_limit) {
+                    blocked_by_cap = true;
+                }
+            }
+
+            if (!blocked_by_cooldown && !blocked_by_cap) {
+                auto rng = make_seeded_rng();
+                volley_count = std::uniform_int_distribution<int>(2, 4)(rng);
+                if (!is_test && cap_limit > 0) {
+                    size_t active_tomatoes = 0;
+                    for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+                        if (active_timers_.find("TOMATO_SLOT_" + std::to_string(s)) != active_timers_.end()) {
+                            ++active_tomatoes;
+                        }
+                    }
+                    size_t room = (cap_limit > active_tomatoes) ? (cap_limit - active_tomatoes) : 1;
+                    if (static_cast<size_t>(volley_count) > room) {
+                        volley_count = static_cast<int>(room);
+                    }
+                    if (active_tomatoes + static_cast<size_t>(volley_count) >= cap_limit && rule.cooldown_sec > 0) {
+                        active_cooldowns_[key] = ActiveCooldown{
+                            rule.reward_title,
+                            reward_id,
+                            now + std::chrono::seconds(rule.cooldown_sec)
+                        };
+                        started_cooldown = true;
+                        started_cooldown_sec = rule.cooldown_sec;
+                    }
+                }
+
+                int cum_delay_ms = 0;
+                for (int t = 0; t < volley_count; ++t) {
+                    int chosen_slot = -1;
+                    for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+                        if (active_timers_.find("TOMATO_SLOT_" + std::to_string(s)) == active_timers_.end()) {
+                            chosen_slot = s;
+                            break;
+                        }
+                    }
+                    if (chosen_slot < 0) {
+                        auto earliest_time = (std::chrono::steady_clock::time_point::max)();
+                        for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+                            auto it = active_timers_.find("TOMATO_SLOT_" + std::to_string(s));
+                            if (it != active_timers_.end() && it->second.expires_at < earliest_time) {
+                                earliest_time = it->second.expires_at;
+                                chosen_slot = s;
+                            }
+                        }
+                        if (chosen_slot < 0) chosen_slot = 0;
+                    }
+
+                    if (t > 0) {
+                        cum_delay_ms += std::uniform_int_distribution<int>(150, 340)(rng);
+                    }
+                    ActiveEffectTimer timer;
+                    timer.rule              = rule;
+                    timer.user_name         = user_name;
+                    timer.user_input        = user_input;
+                    timer.base_duration_ms  = dur_ms;
+                    timer.corner_extensions = 0;
+                    timer.tomato_slot       = chosen_slot;
+                    if (t == 0) {
+                        timer.pending_on    = false;
+                        timer.expires_at    = now + std::chrono::milliseconds(dur_ms);
+                        first_slot          = chosen_slot;
+                        dispatch_first_now  = true;
+                    } else {
+                        timer.pending_on    = true;
+                        timer.pending_on_at = now + std::chrono::milliseconds(cum_delay_ms);
+                        timer.expires_at    = timer.pending_on_at + std::chrono::milliseconds(dur_ms);
+                    }
+                    active_timers_["TOMATO_SLOT_" + std::to_string(chosen_slot)] = std::move(timer);
+                }
+            }
+        }
+
+        if (has_expired_cd && cd_cb_copy) {
+            cd_cb_copy(expired_cd.reward_title, expired_cd.reward_id, false, 0, false);
+        }
+        if (blocked_by_cooldown) {
+            if (log_cb_copy) {
+                log_cb_copy("Cooldown active for '" + rule.reward_title + "' (" + std::to_string(cooldown_rem_sec) +
+                            "s left) — ignored redeem by " + user_name + ".");
+            }
+            return;
+        }
+        if (blocked_by_cap) {
+            if (log_cb_copy) {
+                log_cb_copy("Stack limit (" + std::to_string(cap_limit) + ") reached for '" + rule.reward_title +
+                            "' — skipped extra redeem by " + user_name + ".");
+            }
+            return;
+        }
+        if (started_cooldown && cd_cb_copy) {
+            cd_cb_copy(rule.reward_title, reward_id, true, started_cooldown_sec, false);
+        }
+        if (dispatch_first_now) {
+            dispatch_on(rule, user_name, user_input, true, first_slot);
+        }
+        if (log_cb_copy && volley_count > 1) {
+            log_cb_copy("Tomato Splat: throwing " + std::to_string(volley_count) + " stacked tomatoes!");
+        }
+        cv_.notify_one();
+        return;
+    }
+
     bool already_active = false;
     bool was_queued = false;
     size_t queue_depth = 0;
-    std::function<void(const std::string &)> log_cb_copy;
-    bool needs_off_pulse = (!is_laser && !is_audio_fx && !is_bounce && k != EffectKind::MusorDrop && k != EffectKind::TomatoSplat);
+    bool needs_off_pulse = (!is_laser && !is_audio_fx && !is_bounce && k != EffectKind::MusorDrop);
     {
         std::lock_guard<std::mutex> lk(mu_);
         log_cb_copy = on_log_;
-        auto it = active_timers_.find(key);
-        already_active = (it != active_timers_.end());
+        cd_cb_copy  = on_cooldown_state_;
 
-        if (already_active && !is_test) {
-            it->second.queued.push_back(PendingTrigger{rule, user_name, user_input});
-            queue_depth = it->second.queued.size();
-            was_queued = true;
-        } else {
-            ActiveEffectTimer timer;
-            timer.rule              = rule;
-            timer.user_name         = user_name;
-            timer.user_input        = user_input;
-            timer.base_duration_ms  = dur_ms;
-            timer.corner_extensions = 0;
-            if (already_active && needs_off_pulse) {
-                timer.pending_on    = true;
-                timer.pending_on_at = now + std::chrono::milliseconds(50);
-                timer.expires_at    = timer.pending_on_at + std::chrono::milliseconds(dur_ms);
-            } else {
-                timer.pending_on = false;
-                timer.expires_at = now + std::chrono::milliseconds(dur_ms);
+        if (!is_test) {
+            auto cd_it = active_cooldowns_.find(key);
+            if (cd_it != active_cooldowns_.end()) {
+                if (now < cd_it->second.expires_at) {
+                    blocked_by_cooldown = true;
+                    cooldown_rem_sec = static_cast<int>(
+                        std::chrono::duration_cast<std::chrono::seconds>(cd_it->second.expires_at - now).count()) + 1;
+                } else {
+                    expired_cd = std::move(cd_it->second);
+                    has_expired_cd = true;
+                    active_cooldowns_.erase(cd_it);
+                }
             }
-            active_timers_[key] = std::move(timer);
         }
+
+        if (!blocked_by_cooldown) {
+            auto it = active_timers_.find(key);
+            already_active = (it != active_timers_.end());
+
+            if (!is_test && cap_limit > 0) {
+                size_t in_flight = already_active ? (1 + it->second.queued.size()) : 0;
+                if (in_flight >= cap_limit) {
+                    blocked_by_cap = true;
+                } else if (in_flight + 1 >= cap_limit && rule.cooldown_sec > 0) {
+                    active_cooldowns_[key] = ActiveCooldown{
+                        rule.reward_title,
+                        reward_id,
+                        now + std::chrono::seconds(rule.cooldown_sec)
+                    };
+                    started_cooldown = true;
+                    started_cooldown_sec = rule.cooldown_sec;
+                }
+            }
+
+            if (!blocked_by_cap) {
+                if (already_active && !is_test) {
+                    it->second.queued.push_back(PendingTrigger{rule, user_name, user_input, -1});
+                    queue_depth = it->second.queued.size();
+                    was_queued = true;
+                } else {
+                    ActiveEffectTimer timer;
+                    timer.rule              = rule;
+                    timer.user_name         = user_name;
+                    timer.user_input        = user_input;
+                    timer.base_duration_ms  = dur_ms;
+                    timer.corner_extensions = 0;
+                    if (already_active && needs_off_pulse) {
+                        timer.pending_on    = true;
+                        timer.pending_on_at = now + std::chrono::milliseconds(50);
+                        timer.expires_at    = timer.pending_on_at + std::chrono::milliseconds(dur_ms);
+                    } else {
+                        timer.pending_on = false;
+                        timer.expires_at = now + std::chrono::milliseconds(dur_ms);
+                    }
+                    active_timers_[key] = std::move(timer);
+                }
+            }
+        }
+    }
+
+    if (has_expired_cd && cd_cb_copy) {
+        cd_cb_copy(expired_cd.reward_title, expired_cd.reward_id, false, 0, false);
+    }
+    if (blocked_by_cooldown) {
+        if (log_cb_copy) {
+            log_cb_copy("Cooldown active for '" + rule.reward_title + "' (" + std::to_string(cooldown_rem_sec) +
+                        "s left) — ignored redeem by " + user_name + ".");
+        }
+        return;
+    }
+    if (blocked_by_cap) {
+        if (log_cb_copy) {
+            log_cb_copy("Queue limit (" + std::to_string(cap_limit) + ") reached for '" + rule.reward_title +
+                        "' — skipped extra redeem by " + user_name + ".");
+        }
+        return;
+    }
+    if (started_cooldown && cd_cb_copy) {
+        cd_cb_copy(rule.reward_title, reward_id, true, started_cooldown_sec, false);
     }
 
     if (was_queued) {
         if (log_cb_copy) {
             log_cb_copy("Queued '" + rule.reward_title + "' by " + user_name + " (#" + std::to_string(queue_depth) + " in queue — will play next).");
         }
+        cv_.notify_one();
         return;
     }
 
@@ -1902,39 +2210,51 @@ void ObsExecutor::enqueue_rule(const RedeemRule &rule, const std::string &user_n
 void ObsExecutor::worker_loop() {
     while (!stop_requested_.load()) {
         std::vector<PendingTrigger> to_turn_on;
-        std::vector<RedeemRule> to_turn_off;
+        std::vector<PendingTrigger> to_turn_off;
+        std::vector<ActiveCooldown> expired_cds;
         std::function<void(const std::string &)> log_cb_copy;
+        std::function<void(const std::string &, const std::string &, bool, int, bool)> cd_cb_copy;
         bool has_bounces = (g_ui_bounce_count.load() > 0);
         bool hide_niceshot = false;
 
         {
             std::unique_lock<std::mutex> lk(mu_);
-            if (active_timers_.empty() && !has_bounces && !niceshot_hide_pending_) {
+            if (active_timers_.empty() && active_cooldowns_.empty() && !has_bounces && !niceshot_hide_pending_) {
                 cv_.wait(lk, [&] {
                     return stop_requested_.load() ||
                            !active_timers_.empty() ||
+                           !active_cooldowns_.empty() ||
                            g_ui_bounce_count.load() > 0 ||
                            niceshot_hide_pending_;
                 });
             } else {
-                int wait_ms = has_bounces ? 16 : 25;
+                int wait_ms = has_bounces ? 16 : ((!active_timers_.empty() || niceshot_hide_pending_) ? 25 : 250);
                 cv_.wait_for(lk, std::chrono::milliseconds(wait_ms), [&] { return stop_requested_.load(); });
             }
             if (stop_requested_.load()) break;
 
             log_cb_copy = on_log_;
+            cd_cb_copy  = on_cooldown_state_;
             auto now = std::chrono::steady_clock::now();
             if (niceshot_hide_pending_ && now >= niceshot_hide_at_) {
                 niceshot_hide_pending_ = false;
                 hide_niceshot = true;
             }
+            for (auto cd_it = active_cooldowns_.begin(); cd_it != active_cooldowns_.end();) {
+                if (now >= cd_it->second.expires_at) {
+                    expired_cds.push_back(std::move(cd_it->second));
+                    cd_it = active_cooldowns_.erase(cd_it);
+                } else {
+                    ++cd_it;
+                }
+            }
             for (auto it = active_timers_.begin(); it != active_timers_.end();) {
                 if (it->second.pending_on && now >= it->second.pending_on_at) {
                     it->second.pending_on = false;
-                    to_turn_on.push_back(PendingTrigger{it->second.rule, it->second.user_name, it->second.user_input});
+                    to_turn_on.push_back(PendingTrigger{it->second.rule, it->second.user_name, it->second.user_input, it->second.tomato_slot});
                     ++it;
                 } else if (!it->second.pending_on && now >= it->second.expires_at) {
-                    to_turn_off.push_back(it->second.rule);
+                    to_turn_off.push_back(PendingTrigger{it->second.rule, it->second.user_name, it->second.user_input, it->second.tomato_slot});
                     if (!it->second.queued.empty()) {
                         PendingTrigger next = std::move(it->second.queued.front());
                         it->second.queued.pop_front();
@@ -1943,6 +2263,7 @@ void ObsExecutor::worker_loop() {
                         it->second.rule              = std::move(next.rule);
                         it->second.user_name         = std::move(next.user_name);
                         it->second.user_input        = std::move(next.user_input);
+                        it->second.tomato_slot       = next.tomato_slot;
                         it->second.pending_on        = true;
                         it->second.pending_on_at     = now + std::chrono::milliseconds(gap_ms);
                         it->second.expires_at        = it->second.pending_on_at + std::chrono::milliseconds(next_ms);
@@ -1961,14 +2282,18 @@ void ObsExecutor::worker_loop() {
         if (hide_niceshot) {
             obs_queue_task(OBS_TASK_UI, stop_niceshot_audio_ui, nullptr, false);
         }
+        for (const auto &cd : expired_cds) {
+            if (cd_cb_copy) cd_cb_copy(cd.reward_title, cd.reward_id, false, 0, false);
+        }
         for (const auto &t : to_turn_on) {
-            if (log_cb_copy && !t.user_name.empty() && t.user_name != "TestViewer") {
+            if (log_cb_copy && !t.user_name.empty() && t.user_name != "TestViewer" &&
+                detect_effect_kind(t.rule) != EffectKind::TomatoSplat) {
                 log_cb_copy("Playing queued '" + t.rule.reward_title + "' by " + t.user_name + ".");
             }
-            dispatch_on(t.rule, t.user_name, t.user_input, false);
+            dispatch_on(t.rule, t.user_name, t.user_input, false, t.tomato_slot);
         }
-        for (const auto &r : to_turn_off) {
-            dispatch_off(r);
+        for (const auto &t : to_turn_off) {
+            dispatch_off(t.rule, t.tomato_slot);
         }
         if (g_ui_bounce_count.load() > 0 && !g_bounce_tick_inflight.exchange(true)) {
             obs_queue_task(OBS_TASK_UI, run_bounce_tick_ui, nullptr, false);
@@ -2036,6 +2361,9 @@ void ObsExecutor::silence_all_managed_media_sources(const std::vector<RedeemRule
         "Face Punch Video",
         "Face Punch Audio"
     };
+    for (int s = 1; s < MAX_TOMATO_SLOTS; ++s) {
+        known_names.push_back(tomato_slot_source_name(s));
+    }
     for (const auto &r : rules) {
         if (!r.audio_source.empty()) known_names.push_back(r.audio_source);
     }
@@ -2128,7 +2456,9 @@ void ObsExecutor::reset_all_managed_filters_off(const std::vector<RedeemRule> &r
     // Always make sure overlay videos and managed media sources are hidden & stopped on startup/shutdown
     set_source_visible_in_all_scenes_ui("Musor Drop Video", false);
     set_source_visible_in_all_scenes_ui("Musor Drop Dim", false);
-    set_source_visible_in_all_scenes_ui("Tomato Splat Video", false);
+    for (int s = 0; s < MAX_TOMATO_SLOTS; ++s) {
+        set_source_visible_in_all_scenes_ui(tomato_slot_source_name(s), false);
+    }
     set_source_visible_in_all_scenes_ui("Face Punch Video", false);
     silence_all_managed_media_sources(rules);
 
